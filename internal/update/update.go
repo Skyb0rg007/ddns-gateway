@@ -21,8 +21,8 @@ type OpKind int
 const (
 	// OpAdd adds the RR to its RRset (CLASS == ZCLASS).
 	OpAdd OpKind = iota
-	// OpDeleteRR deletes a specific RR from an RRset (CLASS == NONE).
-	OpDeleteRR
+	// OpDeleteRecord deletes a specific RR from an RRset (CLASS == NONE).
+	OpDeleteRecord
 	// OpDeleteRRSet deletes an entire RRset by name+type (CLASS == ANY, TYPE != ANY).
 	OpDeleteRRSet
 	// OpDeleteName deletes all RRsets for a name (CLASS == ANY, TYPE == ANY).
@@ -33,8 +33,8 @@ func (k OpKind) String() string {
 	switch k {
 	case OpAdd:
 		return "Add"
-	case OpDeleteRR:
-		return "DeleteRR"
+	case OpDeleteRecord:
+		return "DeleteRecord"
 	case OpDeleteRRSet:
 		return "DeleteRRSet"
 	case OpDeleteName:
@@ -55,8 +55,8 @@ func (o Op) String() string {
 	switch o.Kind {
 	case OpAdd:
 		return fmt.Sprintf("  Add       %s", o.RR)
-	case OpDeleteRR:
-		return fmt.Sprintf("  DeleteRR  %s", o.RR)
+	case OpDeleteRecord:
+		return fmt.Sprintf("  DeleteRecord  %s", o.RR)
 	case OpDeleteRRSet:
 		return fmt.Sprintf("  DeleteRRSet  %s %s", name, dns.TypeToString[dns.RRToType(o.RR)])
 	case OpDeleteName:
@@ -118,7 +118,7 @@ func Parse(r *dns.Msg) (*Update, error) {
 		case hdr.Class == dns.ClassANY:
 			kind = OpDeleteRRSet
 		case hdr.Class == dns.ClassNONE:
-			kind = OpDeleteRR
+			kind = OpDeleteRecord
 		case hdr.Class == zclass:
 			kind = OpAdd
 		default:

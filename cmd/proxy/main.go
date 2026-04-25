@@ -71,9 +71,9 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 		for _, op := range upd.Ops {
 			rrType := dns.RRToType(op.RR)
 			rrName := op.RR.Header().Name
-			if !h.cfg.Authorized(keyName, rrName, rrType, op.Kind == update.OpAdd) {
-				log.Printf("authorization denied: key=%q name=%q type=%s from %s",
-					keyName, rrName, dns.TypeToString[rrType], w.RemoteAddr())
+			if !h.cfg.Authorized(keyName, rrName, rrType, opAction(op.Kind)) {
+				log.Printf("authorization denied: key=%q name=%q type=%s action=%s from %s",
+					keyName, rrName, dns.TypeToString[rrType], opAction(op.Kind), w.RemoteAddr())
 				sendRcode(w, r, dns.RcodeRefused, tsigState)
 				return
 			}
@@ -133,6 +133,22 @@ func findTSIG(r *dns.Msg) *dns.TSIG {
 		}
 	}
 	return nil
+}
+
+// opAction maps an update.OpKind to its config.Action string.
+func opAction(k update.OpKind) config.Action {
+	switch k {
+	case update.OpAdd:
+		return config.ActionAdd
+	case update.OpDeleteRecord:
+		return config.ActionDeleteRecord
+	case update.OpDeleteRRSet:
+		return config.ActionDeleteRRSet
+	case update.OpDeleteName:
+		return config.ActionDeleteName
+	default:
+		return config.Action(k.String())
+	}
 }
 
 // acceptUpdate is a MsgAcceptFunc that permits UPDATE messages in addition to
