@@ -38,11 +38,17 @@ type Config struct {
 // Rule authorizes a TSIG key to perform specific actions on specific record
 // types at a specific name. Each rule entry corresponds to one allowed action.
 // "ANY" in the type list is a wildcard that authorizes all record types.
+//
+// By default, subset inference applies across delete actions:
+// delete-name implicitly covers delete-rrset and delete-record (any type);
+// delete-rrset implicitly covers delete-record for the same types.
+// Set Strict to true to disable this inference and match only what is listed.
 type Rule struct {
 	Key     string   `json:"key"`
 	Name    string   `json:"name"`
 	Types   []string `json:"type"`
 	Actions []string `json:"action"`
+	Strict  bool     `json:"strict"` // disable subset inference when true
 }
 
 // Load reads and parses a JSON config file.
@@ -109,16 +115,38 @@ func (c *Config) Authorized(keyName, rrName string, rrType uint16, action Action
 		if fqdn(rule.Key) != keyName || fqdn(rule.Name) != rrName {
 			continue
 		}
-		if !ruleAllowsAction(rule, action) {
-			continue
+		if rule.Strict {
+			if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
+				return true
+			}
+		} else {
+			if ruleCovers(rule, action, rrType) {
+				return true
+			}
 		}
-		for _, t := range rule.Types {
-			if strings.ToUpper(t) == "ANY" {
-				return true
-			}
-			if dns.StringToType[strings.ToUpper(t)] == rrType {
-				return true
-			}
+	}
+	return false
+}
+
+// ruleCovers checks direct authorization and, for delete operations, whether a
+// more-permissive action in the rule implicitly covers the requested action:
+//   - delete-name covers delete-rrset and delete-record for any type
+//   - delete-rrset covers delete-record for the same types
+func ruleCovers(rule Rule, action Action, rrType uint16) bool {
+	if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
+		return true
+	}
+	switch action {
+	case ActionDeleteRecord:
+		if ruleAllowsAction(rule, ActionDeleteRRSet) && ruleAllowsType(rule, rrType) {
+			return true
+		}
+		fallthrough
+	case ActionDeleteRRSet:
+		// delete-name is type-agnostic: if it is authorized for this name, it
+		// covers any more-specific delete regardless of the type being deleted.
+		if ruleAllowsAction(rule, ActionDeleteName) {
+			return true
 		}
 	}
 	return false
@@ -127,6 +155,18 @@ func (c *Config) Authorized(keyName, rrName string, rrType uint16, action Action
 func ruleAllowsAction(rule Rule, action Action) bool {
 	for _, a := range rule.Actions {
 		if Action(a) == action {
+			return true
+		}
+	}
+	return false
+}
+
+func ruleAllowsType(rule Rule, rrType uint16) bool {
+	for _, t := range rule.Types {
+		if strings.ToUpper(t) == "ANY" {
+			return true
+		}
+		if dns.StringToType[strings.ToUpper(t)] == rrType {
 			return true
 		}
 	}
