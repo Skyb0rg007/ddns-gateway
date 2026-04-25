@@ -18,11 +18,31 @@ type Config struct {
 	Rules []Rule `json:"rules"`
 }
 
-// Rule authorizes a TSIG key to update specific record types at a specific name.
+// Rule authorizes a TSIG key to update records at a specific name.
+//
+// Type lists are resolved in order of specificity:
+//   - "add" applies to add operations; falls back to "type" if absent.
+//   - "delete" applies to delete operations; falls back to "type" if absent.
+//   - "type" is the fallback for whichever of the above is not set.
+//
+// In any type list, "ANY" is a wildcard that authorizes all record types.
 type Rule struct {
-	Key   string   `json:"key"`
-	Types []string `json:"type"`
-	Name  string   `json:"name"`
+	Key    string   `json:"key"`
+	Name   string   `json:"name"`
+	Types  []string `json:"type"`   // fallback for both adds and deletes
+	Add    []string `json:"add"`    // types allowed for add operations
+	Delete []string `json:"delete"` // types allowed for delete operations
+}
+
+// typeList returns the type list to consult for an add or delete operation.
+func (r Rule) typeList(isAdd bool) []string {
+	if isAdd && len(r.Add) > 0 {
+		return r.Add
+	}
+	if !isAdd && len(r.Delete) > 0 {
+		return r.Delete
+	}
+	return r.Types
 }
 
 // Load reads and parses a JSON config file.
@@ -44,9 +64,11 @@ func Load(path string) (*Config, error) {
 // validate checks that all rule type strings are known DNS type names.
 func (c *Config) validate() error {
 	for i, r := range c.Rules {
-		for _, t := range r.Types {
-			if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
-				return fmt.Errorf("rules[%d]: unknown DNS type %q", i, t)
+		for _, list := range [][]string{r.Types, r.Add, r.Delete} {
+			for _, t := range list {
+				if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
+					return fmt.Errorf("rules[%d]: unknown DNS type %q", i, t)
+				}
 			}
 		}
 	}
@@ -70,10 +92,12 @@ func (c *Config) TSIGKeys() (map[string]dns.HmacTSIG, error) {
 	return keys, nil
 }
 
-// Authorized reports whether keyName may update records of rrType at rrName.
+// Authorized reports whether keyName may perform an operation of the given
+// type at rrName. isAdd distinguishes add operations from all delete variants.
 // Both keyName and rrName are matched after normalizing to a trailing dot.
+// "ANY" in a type list is a wildcard that authorizes all record types.
 // Returns true if no rules are configured (authorization is not enforced).
-func (c *Config) Authorized(keyName, rrName string, rrType uint16) bool {
+func (c *Config) Authorized(keyName, rrName string, rrType uint16, isAdd bool) bool {
 	if len(c.Rules) == 0 {
 		return true
 	}
@@ -83,8 +107,12 @@ func (c *Config) Authorized(keyName, rrName string, rrType uint16) bool {
 		if fqdn(rule.Key) != keyName || fqdn(rule.Name) != rrName {
 			continue
 		}
-		for _, t := range rule.Types {
-			if dns.StringToType[strings.ToUpper(t)] == rrType {
+		for _, t := range rule.typeList(isAdd) {
+			upper := strings.ToUpper(t)
+			if upper == "ANY" {
+				return true
+			}
+			if dns.StringToType[upper] == rrType {
 				return true
 			}
 		}

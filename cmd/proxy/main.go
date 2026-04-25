@@ -71,7 +71,7 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 		for _, op := range upd.Ops {
 			rrType := dns.RRToType(op.RR)
 			rrName := op.RR.Header().Name
-			if !h.cfg.Authorized(keyName, rrName, rrType) {
+			if !h.cfg.Authorized(keyName, rrName, rrType, op.Kind == update.OpAdd) {
 				log.Printf("authorization denied: key=%q name=%q type=%s from %s",
 					keyName, rrName, dns.TypeToString[rrType], w.RemoteAddr())
 				sendRcode(w, r, dns.RcodeRefused, tsigState)
