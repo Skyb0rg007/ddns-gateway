@@ -324,11 +324,15 @@ func main() {
 
 	sdNotify("READY=1")
 
-	var wg sync.WaitGroup
-	for _, srv := range servers {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	// started[i] is closed by NotifyStartedFunc once server i is listening.
+	// Servers that fail before reaching the listen loop never close it, so
+	// Shutdown (which blocks on an internal exited channel) must be skipped
+	// for them.
+	started := make([]chan struct{}, len(servers))
+	for i, srv := range servers {
+		ch := make(chan struct{})
+		started[i] = ch
+		srv.NotifyStartedFunc = func(_ context.Context) {
 			switch {
 			case srv.PacketConn != nil:
 				log.Printf("listening on %s (UDP)", srv.PacketConn.LocalAddr())
@@ -339,8 +343,18 @@ func main() {
 			default:
 				log.Printf("listening on %s (TCP)", srv.Addr)
 			}
+			close(ch)
+		}
+	}
+
+	var wg sync.WaitGroup
+	for _, srv := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
 			if err := srv.ListenAndServe(); err != nil {
 				log.Printf("server error: %v", err)
+				stop()
 			}
 		}()
 	}
@@ -348,8 +362,12 @@ func main() {
 	<-ctx.Done()
 	log.Println("shutting down")
 	sdNotify("STOPPING=1")
-	for _, srv := range servers {
-		srv.Shutdown(context.Background())
+	for i, srv := range servers {
+		select {
+		case <-started[i]:
+			srv.Shutdown(context.Background())
+		default:
+		}
 	}
 	wg.Wait()
 }
