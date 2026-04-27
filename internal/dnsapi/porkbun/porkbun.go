@@ -147,6 +147,29 @@ func (c *Client) do(req *http.Request, out any) error {
 	return nil
 }
 
+// splitPrio splits a zone-file content string for MX or SRV records into its
+// priority and remainder parts.
+//
+//	splitPrio("10 mail.example.com.")  → ("10", "mail.example.com.")
+//	splitPrio("10 20 5060 sip.example.com.") → ("10", "20 5060 sip.example.com.")
+//	splitPrio("192.0.2.1")            → ("", "192.0.2.1")  // no priority
+func splitPrio(content string) (prio, rest string) {
+	i := strings.IndexByte(content, ' ')
+	if i < 0 {
+		return "", content
+	}
+	return content[:i], content[i+1:]
+}
+
+// joinPrio reconstructs a zone-file content string from a Porkbun prio and
+// content field. If prio is empty the content is returned as-is.
+func joinPrio(prio, content string) string {
+	if prio == "" {
+		return content
+	}
+	return prio + " " + content
+}
+
 // subdomainOf returns the subdomain portion of fqdn relative to domain.
 //
 //	subdomainOf("host.example.com.", "example.com") → "host"
@@ -169,9 +192,8 @@ func toRecords(recs []recordJSON) []dnsapi.Record {
 		out[i] = dnsapi.Record{
 			Name:    r.Name,
 			Type:    r.Type,
-			Content: r.Content,
+			Content: joinPrio(r.Prio, r.Content),
 			TTL:     r.TTL,
-			Prio:    r.Prio,
 		}
 	}
 	return out
@@ -210,14 +232,15 @@ func (c *Client) deleteByID(ctx context.Context, domain, id string) error {
 
 // AddRecord creates a new DNS record. Implements RFC 2136 §3.4.2.2.
 func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
+	prio, content := splitPrio(rec.Content)
 	body := createRequest{
 		APIKey:    c.apiKey,
 		SecretKey: c.secretKey,
 		Type:      rec.Type,
 		Name:      subdomainOf(rec.Name, domain),
-		Content:   rec.Content,
+		Content:   content,
 		TTL:       rec.TTL,
-		Prio:      rec.Prio,
+		Prio:      prio,
 	}
 	return c.post(ctx, "/dns/create/"+domain, body, nil)
 }
@@ -231,7 +254,7 @@ func (c *Client) DeleteRecord(ctx context.Context, domain string, rec dnsapi.Rec
 		return fmt.Errorf("porkbun: DeleteRecord: retrieve: %w", err)
 	}
 	for _, r := range records {
-		if r.Content == rec.Content {
+		if joinPrio(r.Prio, r.Content) == rec.Content {
 			if err := c.deleteByID(ctx, domain, r.ID); err != nil {
 				return fmt.Errorf("porkbun: DeleteRecord: %w", err)
 			}
@@ -304,14 +327,15 @@ func (c *Client) RetrieveByNameType(ctx context.Context, domain, recordType stri
 
 // Edit replaces the fields of the record identified by id.
 func (c *Client) Edit(ctx context.Context, domain, id string, rec dnsapi.Record) error {
+	prio, content := splitPrio(rec.Content)
 	body := createRequest{
 		APIKey:    c.apiKey,
 		SecretKey: c.secretKey,
 		Type:      rec.Type,
 		Name:      subdomainOf(rec.Name, domain),
-		Content:   rec.Content,
+		Content:   content,
 		TTL:       rec.TTL,
-		Prio:      rec.Prio,
+		Prio:      prio,
 	}
 	return c.post(ctx, "/dns/create/"+domain+"/"+id, body, nil)
 }

@@ -12,7 +12,7 @@
 // Commands (all providers):
 //
 //	retrieve        <domain>
-//	add             <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]
+//	add             <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL]
 //	delete-record   <domain> -name NAME -type TYPE -content CONTENT
 //	delete-rrset    <domain> -name NAME -type TYPE
 //	delete-name     <domain> -name NAME
@@ -21,7 +21,7 @@
 //
 //	retrieve-id       <domain> <id>
 //	retrieve-by-type  <domain> <type>
-//	edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]
+//	edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]
 package main
 
 import (
@@ -140,12 +140,11 @@ func cmdAdd(ctx context.Context, p dnsapi.Provider, args []string) error {
 	fs.StringVar(&rec.Type, "type", "", "DNS record type, e.g. A, AAAA (required)")
 	fs.StringVar(&rec.Content, "content", "", "record value (required)")
 	fs.StringVar(&rec.TTL, "ttl", "", "time to live in seconds (optional)")
-	fs.StringVar(&rec.Prio, "prio", "", "priority for MX/SRV records (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: add <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]")
+		return fmt.Errorf("usage: add <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL]")
 	}
 	if rec.Name == "" || rec.Type == "" || rec.Content == "" {
 		return fmt.Errorf("add: -name, -type, and -content are required")
@@ -245,12 +244,11 @@ func cmdEdit(ctx context.Context, c *porkbun.Client, args []string) error {
 	fs.StringVar(&rec.Type, "type", "", "DNS record type (required)")
 	fs.StringVar(&rec.Content, "content", "", "record value (required)")
 	fs.StringVar(&rec.TTL, "ttl", "", "time to live in seconds (optional)")
-	fs.StringVar(&rec.Prio, "prio", "", "priority (optional)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: edit <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]")
+		return fmt.Errorf("usage: edit <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]")
 	}
 	if rec.Name == "" || rec.Type == "" || rec.Content == "" {
 		return fmt.Errorf("edit: -name, -type, and -content are required")
@@ -266,10 +264,10 @@ func printRecords(records []dnsapi.Record) {
 		return
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "TYPE\tTTL\tPRIO\tNAME\tCONTENT")
+	fmt.Fprintln(w, "TYPE\tTTL\tNAME\tCONTENT")
 	for _, r := range records {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
-			r.Type, r.TTL, r.Prio, r.Name, r.Content)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n",
+			r.Type, r.TTL, r.Name, r.Content)
 	}
 	w.Flush()
 }
@@ -287,7 +285,7 @@ Providers:
 
 Commands (all providers):
   retrieve        <domain>
-  add             <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]
+  add             <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL]
   delete-record   <domain> -name NAME -type TYPE -content CONTENT
   delete-rrset    <domain> -name NAME -type TYPE
   delete-name     <domain> -name NAME
@@ -295,6 +293,6 @@ Commands (all providers):
 Commands (porkbun only):
   retrieve-id       <domain> <id>
   retrieve-by-type  <domain> <type>
-  edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL] [-prio PRIO]
+  edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]
 `)
 }

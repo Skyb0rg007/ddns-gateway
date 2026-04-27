@@ -29,8 +29,8 @@ func NewDefault() *Provider {
 }
 
 func (p *Provider) AddRecord(_ context.Context, domain string, rec dnsapi.Record) error {
-	p.log.Printf("AddRecord    domain=%q name=%q type=%s content=%q ttl=%s prio=%s",
-		domain, rec.Name, rec.Type, rec.Content, rec.TTL, rec.Prio)
+	p.log.Printf("AddRecord    domain=%q name=%q type=%s content=%q ttl=%s",
+		domain, rec.Name, rec.Type, rec.Content, rec.TTL)
 	return nil
 }
 

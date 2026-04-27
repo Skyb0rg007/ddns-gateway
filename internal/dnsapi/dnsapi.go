@@ -4,13 +4,16 @@ package dnsapi
 import "context"
 
 // Record is a DNS resource record.
-// Name, Type, and Content identify the record; TTL and Prio are optional for writes.
+// Name, Type, and Content identify the record; TTL is optional for writes.
+// Content holds the full RDATA in zone-file form, including any leading
+// priority value for types such as MX ("10 mail.example.com.") and SRV
+// ("10 20 5060 sip.example.com."). Providers that use a separate priority
+// field in their API (e.g. Porkbun) must parse and construct it themselves.
 type Record struct {
 	Name    string // fully qualified record name, e.g. "host.example.com."
 	Type    string // DNS record type, e.g. "A", "AAAA", "MX"
-	Content string // record value
+	Content string // full RDATA value in zone-file form
 	TTL     string // time-to-live in seconds; optional for writes
-	Prio    string // priority; optional, used for MX and SRV records
 }
 
 // Provider is an abstract DNS record management API. The methods correspond
