@@ -6,5 +6,6 @@ pkgs.mkShell {
     pkgs.go
     pkgs.treefmt
     pkgs.nixfmt
+    pkgs.just
   ];
 }
