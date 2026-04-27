@@ -163,7 +163,31 @@ func acceptUpdate(m *dns.Msg) dns.MsgAcceptAction {
 	return dns.DefaultMsgAcceptFunc(m)
 }
 
+func sdNotify(state string) error {
+	name := os.Getenv("NOTIFY_SOCKET")
+	if name == "" {
+		return nil
+	}
+
+	socketAddr := &net.UnixAddr{
+		Name: name,
+		Net:  "unixgram",
+	}
+	conn, err := net.DialUnix(socketAddr.Net, nil, socketAddr)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	if _, err := conn.Write([]byte(state)); err != nil {
+		return err
+	}
+
+	return nil
+}
+
 func activationFiles() []*os.File {
+	// Always unset the environment
 	defer func() {
 		os.Unsetenv("LISTEN_PID")
 		os.Unsetenv("LISTEN_FDS")
@@ -195,12 +219,22 @@ func activationFiles() []*os.File {
 	return files
 }
 
+func newServer(mux *dns.ServeMux) *dns.Server {
+	srv := dns.NewServer()
+	srv.Handler = mux
+	srv.MsgAcceptFunc = acceptUpdate
+	return srv
+}
+
 func main() {
-	var addr string
+	var addrs []string
 	var zones []string
 	var configPath string
 
-	flag.StringVar(&addr, "addr", "", "listen address (not required with systemd socket activation)")
+	flag.Func("addr", "listen address for both UDP and TCP (repeatable; not required with systemd socket activation)", func(a string) error {
+		addrs = append(addrs, a)
+		return nil
+	})
 	flag.StringVar(&configPath, "config", "", "path to JSON config file")
 	flag.Func("zone", "zone to serve (repeatable)", func(z string) error {
 		zones = append(zones, z)
@@ -234,16 +268,10 @@ func main() {
 		mux.Handle(z, handler)
 	}
 
-	udpSrv := dns.NewServer()
-	udpSrv.Handler = mux
-	udpSrv.MsgAcceptFunc = acceptUpdate
-
-	tcpSrv := dns.NewServer()
-	tcpSrv.Handler = mux
-	tcpSrv.MsgAcceptFunc = acceptUpdate
+	var servers []*dns.Server
 
 	// Use systemd socket activation if descriptors are available; otherwise
-	// fall back to binding the address given by -addr.
+	// fall back to binding the addresses given by -addr.
 	if files := activationFiles(); len(files) > 0 {
 		for _, f := range files {
 			sockType, err := unix.GetsockoptInt(int(f.Fd()), unix.SOL_SOCKET, unix.SO_TYPE)
@@ -251,6 +279,7 @@ func main() {
 				fmt.Fprintf(os.Stderr, "getsockopt on activation fd %s: %v\n", f.Name(), err)
 				os.Exit(1)
 			}
+			srv := newServer(mux)
 			switch sockType {
 			case unix.SOCK_DGRAM:
 				pc, err := net.FilePacketConn(f)
@@ -259,7 +288,7 @@ func main() {
 					fmt.Fprintf(os.Stderr, "FilePacketConn on activation fd %s: %v\n", f.Name(), err)
 					os.Exit(1)
 				}
-				udpSrv.PacketConn = pc
+				srv.PacketConn = pc
 			case unix.SOCK_STREAM:
 				ln, err := net.FileListener(f)
 				f.Close()
@@ -267,58 +296,60 @@ func main() {
 					fmt.Fprintf(os.Stderr, "FileListener on activation fd %s: %v\n", f.Name(), err)
 					os.Exit(1)
 				}
-				tcpSrv.Listener = ln
+				srv.Listener = ln
 			default:
 				fmt.Fprintf(os.Stderr, "unexpected socket type %d for activation fd %s\n", sockType, f.Name())
 				os.Exit(1)
 			}
+			servers = append(servers, srv)
 		}
-		log.Printf("using systemd socket activation (%d fd(s))", len(files))
 	} else {
-		if addr == "" {
+		if len(addrs) == 0 {
 			fmt.Fprintln(os.Stderr, "-addr is required without systemd socket activation")
 			os.Exit(1)
 		}
-		udpSrv.Addr = addr
-		udpSrv.Net = "udp"
-		tcpSrv.Addr = addr
-		tcpSrv.Net = "tcp"
+		for _, addr := range addrs {
+			udp := newServer(mux)
+			udp.Addr = addr
+			udp.Net = "udp"
+			tcp := newServer(mux)
+			tcp.Addr = addr
+			tcp.Net = "tcp"
+			servers = append(servers, udp, tcp)
+		}
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	sdNotify("READY=1")
+
 	var wg sync.WaitGroup
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if udpSrv.PacketConn != nil {
-			log.Printf("listening on %s (UDP)", udpSrv.PacketConn.LocalAddr())
-		} else {
-			log.Printf("listening on %s (UDP)", addr)
-		}
-		if err := udpSrv.ListenAndServe(); err != nil {
-			log.Printf("UDP server error: %v", err)
-		}
-	}()
-
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		if tcpSrv.Listener != nil {
-			log.Printf("listening on %s (TCP)", tcpSrv.Listener.Addr())
-		} else {
-			log.Printf("listening on %s (TCP)", addr)
-		}
-		if err := tcpSrv.ListenAndServe(); err != nil {
-			log.Printf("TCP server error: %v", err)
-		}
-	}()
+	for _, srv := range servers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			switch {
+			case srv.PacketConn != nil:
+				log.Printf("listening on %s (UDP)", srv.PacketConn.LocalAddr())
+			case srv.Listener != nil:
+				log.Printf("listening on %s (TCP)", srv.Listener.Addr())
+			case srv.Net == "udp":
+				log.Printf("listening on %s (UDP)", srv.Addr)
+			default:
+				log.Printf("listening on %s (TCP)", srv.Addr)
+			}
+			if err := srv.ListenAndServe(); err != nil {
+				log.Printf("server error: %v", err)
+			}
+		}()
+	}
 
 	<-ctx.Done()
 	log.Println("shutting down")
-	udpSrv.Shutdown(context.Background())
-	tcpSrv.Shutdown(context.Background())
+	sdNotify("STOPPING=1")
+	for _, srv := range servers {
+		srv.Shutdown(context.Background())
+	}
 	wg.Wait()
 }
