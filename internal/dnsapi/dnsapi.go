@@ -4,10 +4,8 @@ package dnsapi
 import "context"
 
 // Record is a DNS resource record.
-// When passed to write methods, ID is ignored; Name, Type, and Content identify
-// the record, and TTL and Prio are optional.
+// Name, Type, and Content identify the record; TTL and Prio are optional for writes.
 type Record struct {
-	ID      string // provider-assigned; populated in Retrieve results
 	Name    string // fully qualified record name, e.g. "host.example.com."
 	Type    string // DNS record type, e.g. "A", "AAAA", "MX"
 	Content string // record value

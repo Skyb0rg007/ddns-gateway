@@ -266,10 +266,10 @@ func printRecords(records []dnsapi.Record) {
 		return
 	}
 	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(w, "ID\tTYPE\tTTL\tPRIO\tNAME\tCONTENT")
+	fmt.Fprintln(w, "TYPE\tTTL\tPRIO\tNAME\tCONTENT")
 	for _, r := range records {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
-			r.ID, r.Type, r.TTL, r.Prio, r.Name, r.Content)
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n",
+			r.Type, r.TTL, r.Prio, r.Name, r.Content)
 	}
 	w.Flush()
 }

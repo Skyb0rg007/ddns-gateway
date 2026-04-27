@@ -10,7 +10,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,9 +21,6 @@ import (
 
 const defaultBaseURL = "https://api.porkbun.com/api/json/v3"
 
-// ErrDeleteUnsupported is returned by delete operations because the current
-// API reference does not include a delete endpoint.
-var ErrDeleteUnsupported = errors.New("porkbun: delete operations require a delete endpoint not present in the current API reference")
 
 // Client is a Porkbun DNS API client.
 type Client struct {
@@ -88,6 +84,11 @@ type createRequest struct {
 type createResponse struct {
 	Status string `json:"status"`
 	ID     string `json:"id"`
+}
+
+type deleteRequest struct {
+	APIKey    string `json:"apikey"`
+	SecretKey string `json:"secretapikey"`
 }
 
 type errorResponse struct {
@@ -167,7 +168,6 @@ func toRecords(recs []recordJSON) []dnsapi.Record {
 	out := make([]dnsapi.Record, len(recs))
 	for i, r := range recs {
 		out[i] = dnsapi.Record{
-			ID:      r.ID,
 			Name:    r.Name,
 			Type:    r.Type,
 			Content: r.Content,
@@ -176,6 +176,35 @@ func toRecords(recs []recordJSON) []dnsapi.Record {
 		}
 	}
 	return out
+}
+
+// fetchAll returns all raw DNS records for domain.
+func (c *Client) fetchAll(ctx context.Context, domain string) ([]recordJSON, error) {
+	var resp retrieveResponse
+	if err := c.get(ctx, "/dns/retrieve/"+domain, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Records, nil
+}
+
+// fetchByNameType returns raw records matching the given type and subdomain.
+// subdomain is the relative label (e.g. "host"), not an FQDN; use "" for apex.
+func (c *Client) fetchByNameType(ctx context.Context, domain, recordType, subdomain string) ([]recordJSON, error) {
+	var resp retrieveResponse
+	path := "/dns/retrieveByNameType/" + domain + "/" + recordType
+	if subdomain != "" {
+		path += "/" + subdomain
+	}
+	if err := c.get(ctx, path, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Records, nil
+}
+
+// deleteByID deletes the record with the given provider-assigned ID.
+func (c *Client) deleteByID(ctx context.Context, domain, id string) error {
+	body := deleteRequest{APIKey: c.apiKey, SecretKey: c.secretKey}
+	return c.post(ctx, "/dns/delete/"+domain+"/"+id, body, nil)
 }
 
 // ---- dnsapi.Provider implementation ----
@@ -196,25 +225,53 @@ func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record
 
 // DeleteRecord removes the specific RR matched by Name, Type, and Content.
 // Implements RFC 2136 §3.4.2.5.
-//
-// NOTE: requires a delete-by-ID endpoint not present in the current API reference.
-func (c *Client) DeleteRecord(_ context.Context, _ string, _ dnsapi.Record) error {
-	return ErrDeleteUnsupported
+func (c *Client) DeleteRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
+	subdomain := subdomainOf(rec.Name, domain)
+	records, err := c.fetchByNameType(ctx, domain, rec.Type, subdomain)
+	if err != nil {
+		return fmt.Errorf("porkbun: DeleteRecord: retrieve: %w", err)
+	}
+	for _, r := range records {
+		if r.Content == rec.Content {
+			if err := c.deleteByID(ctx, domain, r.ID); err != nil {
+				return fmt.Errorf("porkbun: DeleteRecord: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 // DeleteRRSet removes all records of the given type at name.
 // Implements RFC 2136 §3.4.2.4.
-//
-// NOTE: requires a delete-by-ID endpoint not present in the current API reference.
-func (c *Client) DeleteRRSet(_ context.Context, _, _, _ string) error {
-	return ErrDeleteUnsupported
+func (c *Client) DeleteRRSet(ctx context.Context, domain, name, recordType string) error {
+	subdomain := subdomainOf(name, domain)
+	records, err := c.fetchByNameType(ctx, domain, recordType, subdomain)
+	if err != nil {
+		return fmt.Errorf("porkbun: DeleteRRSet: retrieve: %w", err)
+	}
+	for _, r := range records {
+		if err := c.deleteByID(ctx, domain, r.ID); err != nil {
+			return fmt.Errorf("porkbun: DeleteRRSet: %w", err)
+		}
+	}
+	return nil
 }
 
 // DeleteName removes all records at name. Implements RFC 2136 §3.4.2.3.
-//
-// NOTE: requires a delete-by-ID endpoint not present in the current API reference.
-func (c *Client) DeleteName(_ context.Context, _, _ string) error {
-	return ErrDeleteUnsupported
+func (c *Client) DeleteName(ctx context.Context, domain, name string) error {
+	subdomain := subdomainOf(name, domain)
+	records, err := c.fetchAll(ctx, domain)
+	if err != nil {
+		return fmt.Errorf("porkbun: DeleteName: retrieve: %w", err)
+	}
+	for _, r := range records {
+		if strings.EqualFold(r.Name, subdomain) {
+			if err := c.deleteByID(ctx, domain, r.ID); err != nil {
+				return fmt.Errorf("porkbun: DeleteName: %w", err)
+			}
+		}
+	}
+	return nil
 }
 
 // Retrieve returns all DNS records for domain.
