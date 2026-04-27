@@ -1,0 +1,20 @@
+{
+    "zones": ["example.com."],
+    "tsigs": {
+        "key1": "YXNkZmFzZGYK"
+    },
+    "rules": [
+        {
+            "key": "key1",
+            "name": "foo.example.com",
+            "type": ["A", "AAAA"],
+            "action": ["add"]
+        },
+        {
+            "key": "key1",
+            "name": "foo.example.com",
+            "type": ["ANY"],
+            "action": ["delete-name"]
+        }
+    ]
+}

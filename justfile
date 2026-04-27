@@ -17,7 +17,7 @@ run-nsupdate1:
 # This is an invalid update
 run-nsupdate2:
     #!/bin/sh
-    nsupdate -l -p 8053 -y hmac-sha256:key2:YXNkZmFzZGYK <<EOF
+    nsupdate -l -p 8053 -y hmac-sha256:key2:YXNkZgo= <<EOF
     zone example.com
     update delete foo.example.com
     update add foo.example.com 300 A 10.0.0.1
