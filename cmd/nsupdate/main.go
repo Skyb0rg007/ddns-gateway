@@ -1,11 +1,11 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net"
 	"net/netip"
 	"os"
-	"encoding/base64"
 	// "context"
 	"flag"
 
@@ -138,7 +138,7 @@ func main() {
 				Hdr: dns.Header{
 					Name:  name,
 					Class: dns.ClassINET,
-					TTL: 3600,
+					TTL:   3600,
 				},
 				AAAA: rdata.AAAA{
 					Addr: addr,
