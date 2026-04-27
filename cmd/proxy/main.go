@@ -29,13 +29,18 @@ type updateHandler struct {
 }
 
 func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
+	// logLine is set at every return path and emitted once via defer.
+	var logLine string
+	defer func() { log.Printf("from=%s %s", w.RemoteAddr(), logLine) }()
+
 	if err := r.Unpack(); err != nil {
-		log.Printf("unpack error from %s: %v", w.RemoteAddr(), err)
+		logLine = fmt.Sprintf("status=invalid reason=%q", "unpack: "+err.Error())
 		sendRcode(w, r, dns.RcodeFormatError, tsigResponseState{})
 		return
 	}
 
 	if r.Opcode != dns.OpcodeUpdate {
+		logLine = fmt.Sprintf("status=invalid reason=%q", dns.OpcodeToString[r.Opcode]+" is not UPDATE")
 		sendRcode(w, r, dns.RcodeRefused, tsigResponseState{})
 		return
 	}
@@ -43,17 +48,18 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 	// Authenticate via TSIG if the request carries one.
 	tsig := findTSIG(r)
 	var tsigState tsigResponseState
+	var keyName string
 	if tsig != nil {
-		keyName := tsig.Header().Name
+		keyName = tsig.Header().Name
 		signer, ok := h.keys[keyName]
 		if !ok {
-			log.Printf("unknown TSIG key %q from %s", keyName, w.RemoteAddr())
+			logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "unknown TSIG key")
 			sendRcode(w, r, dns.RcodeBadKey, tsigResponseState{})
 			return
 		}
 		opts := &dns.TSIGOption{}
 		if err := dns.TSIGVerify(r, signer, opts); err != nil {
-			log.Printf("TSIG verify failed from %s: %v", w.RemoteAddr(), err)
+			logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "TSIG verify: "+err.Error())
 			sendRcode(w, r, dns.RcodeBadSig, tsigResponseState{})
 			return
 		}
@@ -67,20 +73,19 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 
 	upd, err := update.Parse(r)
 	if err != nil {
-		log.Printf("parse error from %s: %v", w.RemoteAddr(), err)
+		logLine = fmt.Sprintf("status=invalid reason=%q", "parse: "+err.Error())
 		sendRcode(w, r, dns.RcodeFormatError, tsigState)
 		return
 	}
 
 	// Check per-TSIG authorization for each operation.
 	if tsig != nil {
-		keyName := tsig.Header().Name
 		for _, op := range upd.Ops {
 			rrType := dns.RRToType(op.RR)
 			rrName := op.RR.Header().Name
 			if !h.cfg.Authorized(keyName, rrName, rrType, opAction(op.Kind)) {
-				log.Printf("authorization denied: key=%q name=%q type=%s action=%s from %s",
-					keyName, rrName, dns.TypeToString[rrType], opAction(op.Kind), w.RemoteAddr())
+				logLine = fmt.Sprintf("status=unauthorized key=%q name=%q type=%s action=%s",
+					keyName, rrName, dns.TypeToString[rrType], opAction(op.Kind))
 				sendRcode(w, r, dns.RcodeRefused, tsigState)
 				return
 			}
@@ -88,9 +93,15 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 	}
 
 	if err := applyUpdate(ctx, h.provider, upd); err != nil {
-		log.Printf("apply update from %s: %v", w.RemoteAddr(), err)
+		logLine = fmt.Sprintf("status=error key=%q reason=%q", keyName, err.Error())
 		sendRcode(w, r, dns.RcodeServerFailure, tsigState)
 		return
+	}
+
+	if keyName != "" {
+		logLine = fmt.Sprintf("status=ok key=%q ops=%d", keyName, len(upd.Ops))
+	} else {
+		logLine = fmt.Sprintf("status=ok ops=%d", len(upd.Ops))
 	}
 
 	resp := new(dns.Msg)
