@@ -107,28 +107,81 @@ func (c *Config) loadCredentials() {
 	}
 }
 
-// validate checks that required fields are present and all rule type and
-// action strings are known values.
+// validate checks that required fields are present, all rule type and action
+// strings are known values, and emits warnings for suspicious rule patterns.
 func (c *Config) validate() error {
 	if len(c.Zones) == 0 {
 		return fmt.Errorf("zones: at least one zone is required")
 	}
 	for i, r := range c.Rules {
+		prefix := fmt.Sprintf("rules[%d]", i)
+
 		if _, ok := c.TSIGs[r.Key]; !ok {
-			log.Printf("rules[%d]: TSIG key %s is missing\n", i, r.Key)
+			log.Printf("%s: TSIG key %s is missing", prefix, r.Key)
 		}
+
+		// Hard errors: unknown type or action strings.
 		for _, t := range r.Types {
 			if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
-				return fmt.Errorf("rules[%d]: unknown DNS type %q", i, t)
+				return fmt.Errorf("%s: unknown DNS type %q", prefix, t)
 			}
 		}
 		for _, a := range r.Actions {
 			if !validActions[Action(a)] {
-				return fmt.Errorf("rules[%d]: unknown action %q (want: add, delete-record, delete-rrset, delete-name)", i, a)
+				return fmt.Errorf("%s: unknown action %q (want: add, delete-record, delete-rrset, delete-name)", prefix, a)
 			}
+		}
+
+		// Error: missing or empty type list — rule can never match.
+		if len(r.Types) == 0 {
+			return fmt.Errorf("%s: type is missing or empty", prefix)
+		}
+
+		// Error: "ANY" alongside other types
+		hasAny := false
+		for _, t := range r.Types {
+			if strings.ToUpper(t) == "ANY" {
+				hasAny = true
+				break
+			}
+		}
+		if hasAny && len(r.Types) > 1 {
+			return fmt.Errorf("%s: type contains \"ANY\" alongside other types", prefix)
+		}
+
+		// Warning: delete-name without ANY type.
+		// delete-name operations delete records via name,
+		// so all types must be allowed to be deleted.
+		onlyDeleteName := len(r.Actions) > 0
+		for _, a := range r.Actions {
+			if Action(a) != ActionDeleteName {
+				onlyDeleteName = false
+				break
+			}
+		}
+		if onlyDeleteName && !hasAny {
+			log.Printf("%s: action contains only \"delete-name\" but type does not include \"ANY\"; "+
+				"delete-name operations always carry rrtype ANY, so this rule will never match", prefix)
+		}
+
+		// Warning: name is outside every configured zone.
+		if !nameInZones(r.Name, c.Zones) {
+			log.Printf("%s: name %q is not within any configured zone", prefix, r.Name)
 		}
 	}
 	return nil
+}
+
+// nameInZones reports whether name falls within at least one of the given zones.
+func nameInZones(name string, zones []string) bool {
+	n := strings.ToLower(fqdn(name))
+	for _, z := range zones {
+		zone := strings.ToLower(fqdn(z))
+		if n == zone || strings.HasSuffix(n, "."+zone) {
+			return true
+		}
+	}
+	return false
 }
 
 // TSIGKeys returns a map of fully-qualified key name to HmacTSIG signer,
