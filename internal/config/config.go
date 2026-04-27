@@ -4,7 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"codeberg.org/miekg/dns"
@@ -14,14 +16,14 @@ import (
 type Action string
 
 const (
-	ActionAdd         Action = "add"           // add an RR to an RRset
+	ActionAdd          Action = "add"           // add an RR to an RRset
 	ActionDeleteRecord Action = "delete-record" // delete a specific RR from an RRset
 	ActionDeleteRRSet  Action = "delete-rrset"  // delete an entire RRset (all records of a type)
 	ActionDeleteName   Action = "delete-name"   // delete all RRsets for a name
 )
 
 var validActions = map[Action]bool{
-	ActionAdd:         true,
+	ActionAdd:          true,
 	ActionDeleteRecord: true,
 	ActionDeleteRRSet:  true,
 	ActionDeleteName:   true,
@@ -61,15 +63,48 @@ func Load(path string) (*Config, error) {
 	if err := json.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
+
+	cfg.loadCredentials()
+
 	if err := cfg.validate(); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
 	return &cfg, nil
 }
 
+func (c *Config) loadCredentials() {
+	credsDir, ok := os.LookupEnv("CREDENTIALS_DIRECTORY")
+	if !ok || !filepath.IsAbs(credsDir) {
+		return
+	}
+	creds, err := os.ReadDir(credsDir)
+	if err != nil {
+		return
+	}
+	for _, entry := range creds {
+		if entry.IsDir() {
+			continue
+		}
+		if strings.HasPrefix(entry.Name(), "auth-dns-proxy.tsig.") {
+			credName := strings.TrimPrefix(entry.Name(), "auth-dns-proxy.tsig.")
+			fullPath := filepath.Join(credsDir, entry.Name())
+			credValue, err := os.ReadFile(fullPath)
+			if err != nil {
+				log.Printf("unable to load credential '%s': %v\n", entry.Name(), err)
+				continue
+			}
+			log.Printf("loaded TSIG '%s'\n", credName)
+			c.TSIGs[credName] = string(credValue)
+		}
+	}
+}
+
 // validate checks that all rule type and action strings are known values.
 func (c *Config) validate() error {
 	for i, r := range c.Rules {
+		if _, ok := c.TSIGs[r.Key]; !ok {
+			log.Printf("rules[%d]: TSIG key %s is missing\n", i, r.Key)
+		}
 		for _, t := range r.Types {
 			if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
 				return fmt.Errorf("rules[%d]: unknown DNS type %q", i, t)
