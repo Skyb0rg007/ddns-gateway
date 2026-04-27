@@ -1,0 +1,9 @@
+[formatter.gofmt]
+command = "gofmt"
+options = ["-w"]
+includes = ["*.go"]
+excludes = ["vendor/*"]
+
+[formatter.nixfmt]
+command = "nixfmt"
+includes = ["*.nix"]
