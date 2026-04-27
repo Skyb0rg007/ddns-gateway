@@ -21,7 +21,6 @@ import (
 
 const defaultBaseURL = "https://api.porkbun.com/api/json/v3"
 
-
 // Client is a Porkbun DNS API client.
 type Client struct {
 	apiKey    string
