@@ -16,13 +16,16 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Skyb0rg/authoritative-dns-proxy/internal/config"
+	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
+	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi/logging"
 	"github.com/Skyb0rg/authoritative-dns-proxy/internal/update"
 )
 
 type updateHandler struct {
 	// keys maps TSIG key name (e.g. "mykey.") to its signer.
-	keys map[string]dns.HmacTSIG
-	cfg  *config.Config
+	keys     map[string]dns.HmacTSIG
+	cfg      *config.Config
+	provider dnsapi.Provider
 }
 
 func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
@@ -84,7 +87,11 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 		}
 	}
 
-	fmt.Printf("--- UPDATE from %s ---\n%s", w.RemoteAddr(), upd)
+	if err := applyUpdate(ctx, h.provider, upd); err != nil {
+		log.Printf("apply update from %s: %v", w.RemoteAddr(), err)
+		sendRcode(w, r, dns.RcodeServerFailure, tsigState)
+		return
+	}
 
 	resp := new(dns.Msg)
 	resp.ID = r.ID
@@ -219,6 +226,55 @@ func activationFiles() []*os.File {
 	return files
 }
 
+// applyUpdate dispatches each operation in upd to the provider in order,
+// returning on the first error.
+func applyUpdate(ctx context.Context, p dnsapi.Provider, upd *update.Update) error {
+	for _, op := range upd.Ops {
+		hdr := op.RR.Header()
+		name := hdr.Name
+		typeName := dns.TypeToString[dns.RRToType(op.RR)]
+
+		var err error
+		switch op.Kind {
+		case update.OpAdd:
+			err = p.AddRecord(ctx, upd.Zone, dnsapi.Record{
+				Name:    name,
+				Type:    typeName,
+				Content: rrContent(op.RR),
+				TTL:     strconv.FormatUint(uint64(hdr.TTL), 10),
+			})
+		case update.OpDeleteRecord:
+			err = p.DeleteRecord(ctx, upd.Zone, dnsapi.Record{
+				Name:    name,
+				Type:    typeName,
+				Content: rrContent(op.RR),
+			})
+		case update.OpDeleteRRSet:
+			err = p.DeleteRRSet(ctx, upd.Zone, name, typeName)
+		case update.OpDeleteName:
+			err = p.DeleteName(ctx, upd.Zone, name)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rrContent extracts the RDATA portion of a dns.RR's zone-file string
+// representation (everything after "name TTL CLASS TYPE").
+func rrContent(rr dns.RR) string {
+	// dns.RR.String() returns tab-separated fields:
+	// name \t TTL \t CLASS \t TYPE \t <rdata...>
+	s := rr.String()
+	for i := 0; i < 4; i++ {
+		if j := strings.IndexByte(s, '\t'); j >= 0 {
+			s = s[j+1:]
+		}
+	}
+	return s
+}
+
 func newServer(mux *dns.ServeMux) *dns.Server {
 	srv := dns.NewServer()
 	srv.Handler = mux
@@ -228,7 +284,6 @@ func newServer(mux *dns.ServeMux) *dns.Server {
 
 func main() {
 	var addrs []string
-	var zones []string
 	var configPath string
 
 	flag.Func("addr", "listen address for both UDP and TCP (repeatable; not required with systemd socket activation)", func(a string) error {
@@ -236,18 +291,10 @@ func main() {
 		return nil
 	})
 	flag.StringVar(&configPath, "config", "", "path to JSON config file")
-	flag.Func("zone", "zone to serve (repeatable)", func(z string) error {
-		zones = append(zones, z)
-		return nil
-	})
 	flag.Parse()
 
 	if configPath == "" {
 		fmt.Fprintln(os.Stderr, "-config is required")
-		os.Exit(1)
-	}
-	if len(zones) == 0 {
-		fmt.Fprintln(os.Stderr, "at least one -zone is required")
 		os.Exit(1)
 	}
 
@@ -256,15 +303,9 @@ func main() {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		os.Exit(1)
 	}
-	keys, err := cfg.TSIGKeys()
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "config: %v\n", err)
-		os.Exit(1)
-	}
-
-	handler := &updateHandler{keys: keys, cfg: cfg}
+	handler := &updateHandler{keys: cfg.TSIGKeys(), cfg: cfg, provider: logging.NewDefault()}
 	mux := dns.NewServeMux()
-	for _, z := range zones {
+	for _, z := range cfg.Zones {
 		mux.Handle(z, handler)
 	}
 

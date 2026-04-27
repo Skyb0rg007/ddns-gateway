@@ -31,8 +31,11 @@ var validActions = map[Action]bool{
 
 // Config is the top-level configuration for the proxy server.
 type Config struct {
-	// TSIGs maps TSIG key names to their base64-encoded shared secrets.
-	TSIGs map[string]string `json:"tsigs"`
+	// Zones lists the DNS zones this proxy handles (e.g. ["example.com."]).
+	Zones []string `json:"zones"`
+	// TSIGs maps TSIG key names to their raw shared secrets.
+	// JSON values are base64-encoded and decoded automatically at parse time.
+	TSIGs map[string][]byte `json:"tsigs"`
 	// Rules lists per-TSIG authorization rules.
 	Rules []Rule `json:"rules"`
 }
@@ -93,14 +96,23 @@ func (c *Config) loadCredentials() {
 				log.Printf("unable to load credential '%s': %v\n", entry.Name(), err)
 				continue
 			}
+			secret, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(credValue)))
+			if err != nil {
+				log.Printf("unable to decode TSIG credential '%s': %v\n", entry.Name(), err)
+				continue
+			}
 			log.Printf("loaded TSIG '%s'\n", credName)
-			c.TSIGs[credName] = string(credValue)
+			c.TSIGs[credName] = secret
 		}
 	}
 }
 
-// validate checks that all rule type and action strings are known values.
+// validate checks that required fields are present and all rule type and
+// action strings are known values.
 func (c *Config) validate() error {
+	if len(c.Zones) == 0 {
+		return fmt.Errorf("zones: at least one zone is required")
+	}
 	for i, r := range c.Rules {
 		if _, ok := c.TSIGs[r.Key]; !ok {
 			log.Printf("rules[%d]: TSIG key %s is missing\n", i, r.Key)
@@ -119,21 +131,17 @@ func (c *Config) validate() error {
 	return nil
 }
 
-// TSIGKeys decodes the TSIG secrets and returns a map of fully-qualified key
-// name to HmacTSIG signer, ready for use by the server.
-func (c *Config) TSIGKeys() (map[string]dns.HmacTSIG, error) {
+// TSIGKeys returns a map of fully-qualified key name to HmacTSIG signer,
+// ready for use by the server.
+func (c *Config) TSIGKeys() map[string]dns.HmacTSIG {
 	keys := make(map[string]dns.HmacTSIG, len(c.TSIGs))
-	for name, b64 := range c.TSIGs {
-		secret, err := base64.StdEncoding.DecodeString(b64)
-		if err != nil {
-			return nil, fmt.Errorf("TSIG key %q: invalid base64: %w", name, err)
-		}
+	for name, secret := range c.TSIGs {
 		if !strings.HasSuffix(name, ".") {
 			name += "."
 		}
 		keys[name] = dns.HmacTSIG{Secret: secret}
 	}
-	return keys, nil
+	return keys
 }
 
 // Authorized reports whether keyName may perform action on records of rrType
