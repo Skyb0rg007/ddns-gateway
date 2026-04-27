@@ -5,11 +5,15 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/signal"
+	"strconv"
+	"strings"
 	"sync"
 
 	"codeberg.org/miekg/dns"
+	"golang.org/x/sys/unix"
 
 	"github.com/Skyb0rg/authoritative-dns-proxy/internal/config"
 	"github.com/Skyb0rg/authoritative-dns-proxy/internal/update"
@@ -101,7 +105,6 @@ type tsigResponseState struct {
 	requestMAC string
 }
 
-
 func signAndWrite(w dns.ResponseWriter, resp *dns.Msg, ts tsigResponseState) error {
 	if ts.keyName != "" {
 		resp.Pseudo = append(resp.Pseudo, dns.NewTSIG(ts.keyName, ts.algorithm, 300))
@@ -160,12 +163,44 @@ func acceptUpdate(m *dns.Msg) dns.MsgAcceptAction {
 	return dns.DefaultMsgAcceptFunc(m)
 }
 
+func activationFiles() []*os.File {
+	defer func() {
+		os.Unsetenv("LISTEN_PID")
+		os.Unsetenv("LISTEN_FDS")
+		os.Unsetenv("LISTEN_FDNAMES")
+	}()
+
+	pid, err := strconv.Atoi(os.Getenv("LISTEN_PID"))
+	if err != nil || pid != os.Getpid() {
+		return nil
+	}
+
+	nfds, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
+	if err != nil || nfds <= 0 {
+		return nil
+	}
+
+	names := strings.Split(os.Getenv("LISTEN_FDNAMES"), ":")
+	files := make([]*os.File, 0, nfds)
+	for i := range nfds {
+		fd := 3 + i
+		unix.CloseOnExec(fd)
+		name := "LISTEN_FD_" + strconv.Itoa(fd)
+		if i < len(names) && len(names[i]) > 0 {
+			name = names[i]
+		}
+		files = append(files, os.NewFile(uintptr(fd), name))
+	}
+
+	return files
+}
+
 func main() {
 	var addr string
 	var zones []string
 	var configPath string
 
-	flag.StringVar(&addr, "addr", ":53", "listen address")
+	flag.StringVar(&addr, "addr", "", "listen address (not required with systemd socket activation)")
 	flag.StringVar(&configPath, "config", "", "path to JSON config file")
 	flag.Func("zone", "zone to serve (repeatable)", func(z string) error {
 		zones = append(zones, z)
@@ -200,16 +235,55 @@ func main() {
 	}
 
 	udpSrv := dns.NewServer()
-	udpSrv.Addr = addr
-	udpSrv.Net = "udp"
 	udpSrv.Handler = mux
 	udpSrv.MsgAcceptFunc = acceptUpdate
 
 	tcpSrv := dns.NewServer()
-	tcpSrv.Addr = addr
-	tcpSrv.Net = "tcp"
 	tcpSrv.Handler = mux
 	tcpSrv.MsgAcceptFunc = acceptUpdate
+
+	// Use systemd socket activation if descriptors are available; otherwise
+	// fall back to binding the address given by -addr.
+	if files := activationFiles(); len(files) > 0 {
+		for _, f := range files {
+			sockType, err := unix.GetsockoptInt(int(f.Fd()), unix.SOL_SOCKET, unix.SO_TYPE)
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "getsockopt on activation fd %s: %v\n", f.Name(), err)
+				os.Exit(1)
+			}
+			switch sockType {
+			case unix.SOCK_DGRAM:
+				pc, err := net.FilePacketConn(f)
+				f.Close()
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "FilePacketConn on activation fd %s: %v\n", f.Name(), err)
+					os.Exit(1)
+				}
+				udpSrv.PacketConn = pc
+			case unix.SOCK_STREAM:
+				ln, err := net.FileListener(f)
+				f.Close()
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "FileListener on activation fd %s: %v\n", f.Name(), err)
+					os.Exit(1)
+				}
+				tcpSrv.Listener = ln
+			default:
+				fmt.Fprintf(os.Stderr, "unexpected socket type %d for activation fd %s\n", sockType, f.Name())
+				os.Exit(1)
+			}
+		}
+		log.Printf("using systemd socket activation (%d fd(s))", len(files))
+	} else {
+		if addr == "" {
+			fmt.Fprintln(os.Stderr, "-addr is required without systemd socket activation")
+			os.Exit(1)
+		}
+		udpSrv.Addr = addr
+		udpSrv.Net = "udp"
+		tcpSrv.Addr = addr
+		tcpSrv.Net = "tcp"
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -219,7 +293,11 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		log.Printf("listening on %s (UDP)", addr)
+		if udpSrv.PacketConn != nil {
+			log.Printf("listening on %s (UDP)", udpSrv.PacketConn.LocalAddr())
+		} else {
+			log.Printf("listening on %s (UDP)", addr)
+		}
 		if err := udpSrv.ListenAndServe(); err != nil {
 			log.Printf("UDP server error: %v", err)
 		}
@@ -228,7 +306,11 @@ func main() {
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		log.Printf("listening on %s (TCP)", addr)
+		if tcpSrv.Listener != nil {
+			log.Printf("listening on %s (TCP)", tcpSrv.Listener.Addr())
+		} else {
+			log.Printf("listening on %s (TCP)", addr)
+		}
 		if err := tcpSrv.ListenAndServe(); err != nil {
 			log.Printf("TCP server error: %v", err)
 		}
