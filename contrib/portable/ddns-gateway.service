@@ -1,0 +1,8 @@
+[Unit]
+Description=Dynamic DNS Gateway
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ddns-gateway -config ${CONFIGURATION_DIRECTORY}/config.json
+Restart=on-failure
+ConfigurationDirectory=ddns-gateway

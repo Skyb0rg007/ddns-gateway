@@ -1,0 +1,5 @@
+ID=ddns-gateway
+NAME="DDNS Gateway"
+PORTABLE_PREFIXES=ddns-gateway
+PORTABLE_SCOPE="any"
+VERSION_ID=0.1

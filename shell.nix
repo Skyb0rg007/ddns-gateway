@@ -7,5 +7,6 @@ pkgs.mkShell {
     pkgs.treefmt
     pkgs.nixfmt
     pkgs.just
+    pkgs.squashfsTools
   ];
 }
