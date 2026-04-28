@@ -1,4 +1,4 @@
-module github.com/Skyb0rg/authoritative-dns-proxy
+module github.com/Skyb0rg007/ddns-gateway
 
 go 1.26.1
 

@@ -9,7 +9,7 @@ import (
 	"log"
 	"os"
 
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 )
 
 // Provider is a dnsapi.Provider that logs each operation and returns empty

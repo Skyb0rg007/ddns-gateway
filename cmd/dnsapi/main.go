@@ -31,10 +31,10 @@ import (
 	"os"
 	"text/tabwriter"
 
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi/logging"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi/porkbun"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi/rfc2136"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/logging"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/porkbun"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/rfc2136"
 )
 
 func main() {

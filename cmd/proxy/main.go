@@ -15,10 +15,10 @@ import (
 	"codeberg.org/miekg/dns"
 	"golang.org/x/sys/unix"
 
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/config"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi/logging"
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/update"
+	"github.com/Skyb0rg007/ddns-gateway/internal/config"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/logging"
+	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
 type updateHandler struct {

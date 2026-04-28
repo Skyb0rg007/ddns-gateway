@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 )
 
 const defaultBaseURL = "https://api.porkbun.com/api/json/v3"

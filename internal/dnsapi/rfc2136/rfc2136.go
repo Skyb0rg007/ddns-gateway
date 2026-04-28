@@ -22,7 +22,7 @@ import (
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
 
-	"github.com/Skyb0rg/authoritative-dns-proxy/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 )
 
 // Client forwards DNS record operations to an upstream RFC 2136 server.
