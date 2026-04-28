@@ -93,26 +93,7 @@ func run(ctx context.Context, p dnsapi.Provider, command string, args []string) 
 		return cmdDeleteName(ctx, p, args)
 	}
 
-	// Commands that require provider-specific methods.
-	switch pb := p.(type) {
-	case *porkbun.Client:
-		return runPorkbun(ctx, pb, command, args)
-	}
-
 	return fmt.Errorf("unknown command %q", command)
-}
-
-func runPorkbun(ctx context.Context, c *porkbun.Client, command string, args []string) error {
-	switch command {
-	case "retrieve-id":
-		return cmdRetrieveByID(ctx, c, args)
-	case "retrieve-by-type":
-		return cmdRetrieveByType(ctx, c, args)
-	case "edit":
-		return cmdEdit(ctx, c, args)
-	default:
-		return fmt.Errorf("unknown command %q", command)
-	}
 }
 
 // ---- commands: all providers ----
@@ -201,59 +182,6 @@ func cmdDeleteName(ctx context.Context, p dnsapi.Provider, args []string) error 
 		return fmt.Errorf("delete-name: -name is required")
 	}
 	return p.DeleteName(ctx, fs.Arg(0), name)
-}
-
-// ---- commands: porkbun-specific ----
-
-func cmdRetrieveByID(ctx context.Context, c *porkbun.Client, args []string) error {
-	fs := flag.NewFlagSet("retrieve-id", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: retrieve-id <domain> <id>")
-	}
-	records, err := c.RetrieveByID(ctx, fs.Arg(0), fs.Arg(1))
-	if err != nil {
-		return err
-	}
-	printRecords(records)
-	return nil
-}
-
-func cmdRetrieveByType(ctx context.Context, c *porkbun.Client, args []string) error {
-	fs := flag.NewFlagSet("retrieve-by-type", flag.ContinueOnError)
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: retrieve-by-type <domain> <type>")
-	}
-	records, err := c.RetrieveByNameType(ctx, fs.Arg(0), fs.Arg(1))
-	if err != nil {
-		return err
-	}
-	printRecords(records)
-	return nil
-}
-
-func cmdEdit(ctx context.Context, c *porkbun.Client, args []string) error {
-	fs := flag.NewFlagSet("edit", flag.ContinueOnError)
-	var rec dnsapi.Record
-	fs.StringVar(&rec.Name, "name", "", "fully qualified record name (required)")
-	fs.StringVar(&rec.Type, "type", "", "DNS record type (required)")
-	fs.StringVar(&rec.Content, "content", "", "record value (required)")
-	fs.StringVar(&rec.TTL, "ttl", "", "time to live in seconds (optional)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 2 {
-		return fmt.Errorf("usage: edit <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]")
-	}
-	if rec.Name == "" || rec.Type == "" || rec.Content == "" {
-		return fmt.Errorf("edit: -name, -type, and -content are required")
-	}
-	return c.Edit(ctx, fs.Arg(0), fs.Arg(1), rec)
 }
 
 // ---- output ----

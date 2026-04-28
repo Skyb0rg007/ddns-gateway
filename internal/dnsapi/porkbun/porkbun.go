@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -25,16 +26,17 @@ const defaultBaseURL = "https://api.porkbun.com/api/json/v3"
 type Client struct {
 	apiKey    string
 	secretKey string
-	baseURL   string
+	baseURL   *url.URL
 	http      *http.Client
 }
 
 // New returns a Client authenticated with the given API key and secret.
 func New(apiKey, secretKey string) *Client {
+	baseURL, _ := url.Parse(defaultBaseURL)
 	return &Client{
 		apiKey:    apiKey,
 		secretKey: secretKey,
-		baseURL:   defaultBaseURL,
+		baseURL:   baseURL,
 		http:      &http.Client{Timeout: 30 * time.Second},
 	}
 }
@@ -55,17 +57,18 @@ func (e *APIError) Error() string {
 // ---- wire types ----
 
 type recordJSON struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	Type    string `json:"type"`
-	Content string `json:"content"`
-	TTL     string `json:"ttl"`
-	Prio    string `json:"prio"`
-	Notes   string `json:"notes"`
+	ID      string `json:"id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Type    string `json:"type,omitempty"`
+	Content string `json:"content,omitempty"`
+	TTL     string `json:"ttl,omitempty"`
+	Prio    string `json:"prio,omitempty"`
+	Notes   string `json:"notes,omitempty"`
 }
 
 type retrieveResponse struct {
 	Status  string       `json:"status"`
+	Message string       `json:"message,omitempty"`
 	Records []recordJSON `json:"records"`
 }
 
@@ -81,8 +84,9 @@ type createRequest struct {
 }
 
 type createResponse struct {
-	Status string `json:"status"`
-	ID     string `json:"id"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+	ID      string `json:"id"`
 }
 
 type deleteRequest struct {
@@ -92,14 +96,20 @@ type deleteRequest struct {
 
 type errorResponse struct {
 	Status  string `json:"status"`
-	Message string `json:"message"`
+	Message string `json:"message,omitempty"`
 	Code    string `json:"code"`
+}
+
+type pingResponse struct {
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+	YourIP  string `json:"yourIp"`
 }
 
 // ---- HTTP helpers ----
 
-func (c *Client) get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+func (c *Client) get(ctx context.Context, endpoint *url.URL, out any) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
 	if err != nil {
 		return err
 	}
@@ -108,12 +118,12 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	return c.do(req, out)
 }
 
-func (c *Client) post(ctx context.Context, path string, body, out any) error {
+func (c *Client) post(ctx context.Context, endpoint *url.URL, body, out any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.String(), bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -153,6 +163,7 @@ func (c *Client) do(req *http.Request, out any) error {
 //	splitPrio("10 mail.example.com.")  → ("10", "mail.example.com.")
 //	splitPrio("10 20 5060 sip.example.com.") → ("10", "20 5060 sip.example.com.")
 //	splitPrio("192.0.2.1")            → ("", "192.0.2.1")  // no priority
+// TODO: Determine if this is necessary
 func splitPrio(content string) (prio, rest string) {
 	i := strings.IndexByte(content, ' ')
 	if i < 0 {
@@ -201,8 +212,9 @@ func toRecords(recs []recordJSON) []dnsapi.Record {
 
 // fetchAll returns all raw DNS records for domain.
 func (c *Client) fetchAll(ctx context.Context, domain string) ([]recordJSON, error) {
+	endpoint := c.baseURL.JoinPath("dns", "retrieve", domain)
 	var resp retrieveResponse
-	if err := c.get(ctx, "/dns/retrieve/"+domain, &resp); err != nil {
+	if err := c.get(ctx, endpoint, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Records, nil
@@ -211,12 +223,12 @@ func (c *Client) fetchAll(ctx context.Context, domain string) ([]recordJSON, err
 // fetchByNameType returns raw records matching the given type and subdomain.
 // subdomain is the relative label (e.g. "host"), not an FQDN; use "" for apex.
 func (c *Client) fetchByNameType(ctx context.Context, domain, recordType, subdomain string) ([]recordJSON, error) {
+	endpoint := c.baseURL.JoinPath("dns", "retrieveByNameType", domain, recordType)
 	var resp retrieveResponse
-	path := "/dns/retrieveByNameType/" + domain + "/" + recordType
 	if subdomain != "" {
-		path += "/" + subdomain
+		endpoint = endpoint.JoinPath(subdomain)
 	}
-	if err := c.get(ctx, path, &resp); err != nil {
+	if err := c.get(ctx, endpoint, &resp); err != nil {
 		return nil, err
 	}
 	return resp.Records, nil
@@ -224,14 +236,16 @@ func (c *Client) fetchByNameType(ctx context.Context, domain, recordType, subdom
 
 // deleteByID deletes the record with the given provider-assigned ID.
 func (c *Client) deleteByID(ctx context.Context, domain, id string) error {
+	endpoint := c.baseURL.JoinPath("dns", "delete", domain, id)
 	body := deleteRequest{APIKey: c.apiKey, SecretKey: c.secretKey}
-	return c.post(ctx, "/dns/delete/"+domain+"/"+id, body, nil)
+	return c.post(ctx, endpoint, body, nil)
 }
 
 // ---- dnsapi.Provider implementation ----
 
 // AddRecord creates a new DNS record. Implements RFC 2136 §3.4.2.2.
 func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
+	endpoint := c.baseURL.JoinPath("dns", "create", domain)
 	prio, content := splitPrio(rec.Content)
 	body := createRequest{
 		APIKey:    c.apiKey,
@@ -242,7 +256,7 @@ func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record
 		TTL:       rec.TTL,
 		Prio:      prio,
 	}
-	return c.post(ctx, "/dns/create/"+domain, body, nil)
+	return c.post(ctx, endpoint, body, nil)
 }
 
 // DeleteRecord removes the specific RR matched by Name, Type, and Content.
@@ -298,44 +312,10 @@ func (c *Client) DeleteName(ctx context.Context, domain, name string) error {
 
 // Retrieve returns all DNS records for domain.
 func (c *Client) Retrieve(ctx context.Context, domain string) ([]dnsapi.Record, error) {
-	var resp retrieveResponse
-	if err := c.get(ctx, "/dns/retrieve/"+domain, &resp); err != nil {
+	records, err := c.fetchAll(ctx, domain)
+	if err != nil {
 		return nil, err
 	}
-	return toRecords(resp.Records), nil
+	return toRecords(records), nil
 }
 
-// ---- Porkbun-specific methods (not part of dnsapi.Provider) ----
-
-// RetrieveByID returns the record with the given provider-assigned ID.
-func (c *Client) RetrieveByID(ctx context.Context, domain, id string) ([]dnsapi.Record, error) {
-	var resp retrieveResponse
-	if err := c.get(ctx, "/dns/retrieve/"+domain+"/"+id, &resp); err != nil {
-		return nil, err
-	}
-	return toRecords(resp.Records), nil
-}
-
-// RetrieveByNameType returns records of the given DNS type for domain.
-func (c *Client) RetrieveByNameType(ctx context.Context, domain, recordType string) ([]dnsapi.Record, error) {
-	var resp retrieveResponse
-	if err := c.get(ctx, "/dns/retrieveByNameType/"+domain+"/"+recordType, &resp); err != nil {
-		return nil, err
-	}
-	return toRecords(resp.Records), nil
-}
-
-// Edit replaces the fields of the record identified by id.
-func (c *Client) Edit(ctx context.Context, domain, id string, rec dnsapi.Record) error {
-	prio, content := splitPrio(rec.Content)
-	body := createRequest{
-		APIKey:    c.apiKey,
-		SecretKey: c.secretKey,
-		Type:      rec.Type,
-		Name:      subdomainOf(rec.Name, domain),
-		Content:   content,
-		TTL:       rec.TTL,
-		Prio:      prio,
-	}
-	return c.post(ctx, "/dns/create/"+domain+"/"+id, body, nil)
-}
