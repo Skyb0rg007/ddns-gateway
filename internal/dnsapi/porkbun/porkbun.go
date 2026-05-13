@@ -163,6 +163,7 @@ func (c *Client) do(req *http.Request, out any) error {
 //	splitPrio("10 mail.example.com.")  → ("10", "mail.example.com.")
 //	splitPrio("10 20 5060 sip.example.com.") → ("10", "20 5060 sip.example.com.")
 //	splitPrio("192.0.2.1")            → ("", "192.0.2.1")  // no priority
+//
 // TODO: Determine if this is necessary
 func splitPrio(content string) (prio, rest string) {
 	i := strings.IndexByte(content, ' ')
@@ -318,4 +319,3 @@ func (c *Client) Retrieve(ctx context.Context, domain string) ([]dnsapi.Record, 
 	}
 	return toRecords(records), nil
 }
-

@@ -162,11 +162,11 @@ func opAction(k update.OpKind) config.Action {
 	case update.OpAdd:
 		return config.ActionAdd
 	case update.OpDeleteRecord:
-		return config.ActionDeleteRecord
+		return config.ActionDelete
 	case update.OpDeleteRRSet:
-		return config.ActionDeleteRRSet
+		return config.ActionDelete
 	case update.OpDeleteName:
-		return config.ActionDeleteName
+		return config.ActionDelete
 	default:
 		return config.Action(k.String())
 	}

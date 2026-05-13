@@ -16,18 +16,9 @@ import (
 type Action string
 
 const (
-	ActionAdd          Action = "add"           // add an RR to an RRset
-	ActionDeleteRecord Action = "delete-record" // delete a specific RR from an RRset
-	ActionDeleteRRSet  Action = "delete-rrset"  // delete an entire RRset (all records of a type)
-	ActionDeleteName   Action = "delete-name"   // delete all RRsets for a name
+	ActionAdd    Action = "add"    // add an RR to an RRset
+	ActionDelete Action = "delete" // delete an RR (specific, all of a type, or all of a name)
 )
-
-var validActions = map[Action]bool{
-	ActionAdd:          true,
-	ActionDeleteRecord: true,
-	ActionDeleteRRSet:  true,
-	ActionDeleteName:   true,
-}
 
 // Config is the top-level configuration for the proxy server.
 type Config struct {
@@ -43,17 +34,11 @@ type Config struct {
 // Rule authorizes a TSIG key to perform specific actions on specific record
 // types at a specific name. Each rule entry corresponds to one allowed action.
 // "ANY" in the type list is a wildcard that authorizes all record types.
-//
-// By default, subset inference applies across delete actions:
-// delete-name implicitly covers delete-rrset and delete-record (any type);
-// delete-rrset implicitly covers delete-record for the same types.
-// Set Strict to true to disable this inference and match only what is listed.
 type Rule struct {
 	Key     string   `json:"key"`
 	Name    string   `json:"name"`
 	Types   []string `json:"type"`
 	Actions []string `json:"action"`
-	Strict  bool     `json:"strict"` // disable subset inference when true
 }
 
 // Load reads and parses a JSON config file.
@@ -75,6 +60,7 @@ func Load(path string) (*Config, error) {
 	return &cfg, nil
 }
 
+// Load TSIGs from systemd credentials ddns-gateway.tsig.*
 func (c *Config) loadCredentials() {
 	credsDir, ok := os.LookupEnv("CREDENTIALS_DIRECTORY")
 	if !ok || !filepath.IsAbs(credsDir) {
@@ -88,8 +74,8 @@ func (c *Config) loadCredentials() {
 		if entry.IsDir() {
 			continue
 		}
-		if strings.HasPrefix(entry.Name(), "auth-dns-proxy.tsig.") {
-			credName := strings.TrimPrefix(entry.Name(), "auth-dns-proxy.tsig.")
+		if strings.HasPrefix(entry.Name(), "ddns-gateway.tsig.") {
+			credName := strings.TrimPrefix(entry.Name(), "ddns-gateway.tsig.")
 			fullPath := filepath.Join(credsDir, entry.Name())
 			credValue, err := os.ReadFile(fullPath)
 			if err != nil {
@@ -120,15 +106,15 @@ func (c *Config) validate() error {
 			log.Printf("%s: TSIG key %s is missing", prefix, r.Key)
 		}
 
-		// Hard errors: unknown type or action strings.
+		// Error: unknown type or action strings.
 		for _, t := range r.Types {
 			if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
 				return fmt.Errorf("%s: unknown DNS type %q", prefix, t)
 			}
 		}
 		for _, a := range r.Actions {
-			if !validActions[Action(a)] {
-				return fmt.Errorf("%s: unknown action %q (want: add, delete-record, delete-rrset, delete-name)", prefix, a)
+			if Action(a) != ActionAdd && Action(a) != ActionDelete {
+				return fmt.Errorf("%s: unknown action %q (want: add or delete)", prefix, a)
 			}
 		}
 
@@ -147,21 +133,6 @@ func (c *Config) validate() error {
 		}
 		if hasAny && len(r.Types) > 1 {
 			return fmt.Errorf("%s: type contains \"ANY\" alongside other types", prefix)
-		}
-
-		// Warning: delete-name without ANY type.
-		// delete-name operations delete records via name,
-		// so all types must be allowed to be deleted.
-		onlyDeleteName := len(r.Actions) > 0
-		for _, a := range r.Actions {
-			if Action(a) != ActionDeleteName {
-				onlyDeleteName = false
-				break
-			}
-		}
-		if onlyDeleteName && !hasAny {
-			log.Printf("%s: action contains only \"delete-name\" but type does not include \"ANY\"; "+
-				"delete-name operations always carry rrtype ANY, so this rule will never match", prefix)
 		}
 
 		// Warning: name is outside every configured zone.
@@ -189,10 +160,7 @@ func nameInZones(name string, zones []string) bool {
 func (c *Config) TSIGKeys() map[string]dns.HmacTSIG {
 	keys := make(map[string]dns.HmacTSIG, len(c.TSIGs))
 	for name, secret := range c.TSIGs {
-		if !strings.HasSuffix(name, ".") {
-			name += "."
-		}
-		keys[name] = dns.HmacTSIG{Secret: secret}
+		keys[fqdn(name)] = dns.HmacTSIG{Secret: secret}
 	}
 	return keys
 }
@@ -211,37 +179,7 @@ func (c *Config) Authorized(keyName, rrName string, rrType uint16, action Action
 		if fqdn(rule.Key) != keyName || fqdn(rule.Name) != rrName {
 			continue
 		}
-		if rule.Strict {
-			if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
-				return true
-			}
-		} else {
-			if ruleCovers(rule, action, rrType) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// ruleCovers checks direct authorization and, for delete operations, whether a
-// more-permissive action in the rule implicitly covers the requested action:
-//   - delete-name covers delete-rrset and delete-record for any type
-//   - delete-rrset covers delete-record for the same types
-func ruleCovers(rule Rule, action Action, rrType uint16) bool {
-	if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
-		return true
-	}
-	switch action {
-	case ActionDeleteRecord:
-		if ruleAllowsAction(rule, ActionDeleteRRSet) && ruleAllowsType(rule, rrType) {
-			return true
-		}
-		fallthrough
-	case ActionDeleteRRSet:
-		// delete-name is type-agnostic: if it is authorized for this name, it
-		// covers any more-specific delete regardless of the type being deleted.
-		if ruleAllowsAction(rule, ActionDeleteName) {
+		if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
 			return true
 		}
 	}
