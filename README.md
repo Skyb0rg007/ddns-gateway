@@ -18,3 +18,43 @@ After validation (using TSIG),
 it then converts the update into the configured upstream HTTP API,
 authenticated with its own API key.
 The response will be received once the upstream update is confirmed.
+
+## Configuration
+
+`ddns-gateway` is configured via JSON config file.
+This file includes the following settings:
+
+```
+{
+    "zones": ["example.com."],
+    "tsigs": {
+        "key1": "YXNkZmFzZGYK"
+    },
+    "rules": [
+        {
+            "key": "key1",
+            "name": "key1.example.com",
+            "type": ["A", "AAAA"],
+            "action": ["add"]
+        },
+        {
+            "key": "key1",
+            "name": "key1.example.com",
+            "type": ["ANY"],
+            "action": ["delete-name"]
+        },
+        {
+            "key": "key2",
+            "name": "key2.example.com",
+            "type": ["A", "AAAA"],
+            "action": ["add", "delete-rrset"]
+        },
+        {
+            "key": "key2",
+            "name": "_acme-challenge.key2.example.com",
+            "type": ["TXT"],
+            "action": ["add", "delete-rrset"]
+        }
+    ]
+}
+```
