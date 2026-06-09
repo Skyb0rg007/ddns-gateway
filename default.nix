@@ -1,4 +1,6 @@
-{ pkgs ? import <nixpkgs> {} }:
+{
+  pkgs ? import <nixpkgs> { },
+}:
 let
   inherit (pkgs) lib;
 in
@@ -9,11 +11,16 @@ pkgs.buildGoModule {
     root = ./.;
     fileset = lib.fileset.gitTracked ./.;
   };
-  vendorHash = "sha256-J+ttv9Ptfoxg0rNmFS9jqLv5xbzCQy+7HfA2qOUloG0=";
+  vendorHash = "sha256-ptzwUZxI6xbimHcMfUR6KG+xRLkeXp0E3liWOH5CuAk=";
   meta = {
     description = "Dynamic DNS Gateway";
     homepage = "https://github.com/Skyb0rg007/ddns-gateway";
     license = lib.licenses.bsd3;
-    maintainers = [ "skye@soss.website" ];
+    maintainers = [
+      {
+        name = "Skye Soss";
+        email = "skye@soss.website";
+      }
+    ];
   };
 }

@@ -8,5 +8,6 @@ pkgs.mkShell {
     pkgs.nixfmt
     pkgs.just
     pkgs.squashfsTools
+    pkgs.powershell
   ];
 }

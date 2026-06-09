@@ -18,8 +18,35 @@ import (
 	"github.com/Skyb0rg007/ddns-gateway/internal/config"
 	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/logging"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/porkbun"
+	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/rfc2136"
 	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
+
+// newProvider constructs the upstream DNS backend that authorized UPDATE
+// operations are proxied to.
+//
+//	log      logs each operation and makes no real changes (default)
+//	porkbun  Porkbun HTTP API; reads PORKBUN_API_KEY and PORKBUN_SECRET_API_KEY
+//	rfc2136  forwards to another RFC 2136 server; reads DNSUPDATE_* (see the
+//	         rfc2136 package docs)
+func newProvider(name string) (dnsapi.Provider, error) {
+	switch name {
+	case "log":
+		return logging.NewDefault(), nil
+	case "porkbun":
+		apiKey := os.Getenv("PORKBUN_API_KEY")
+		secretKey := os.Getenv("PORKBUN_SECRET_API_KEY")
+		if apiKey == "" || secretKey == "" {
+			return nil, fmt.Errorf("porkbun: PORKBUN_API_KEY and PORKBUN_SECRET_API_KEY must be set")
+		}
+		return porkbun.New(apiKey, secretKey), nil
+	case "rfc2136":
+		return rfc2136.NewFromEnv()
+	default:
+		return nil, fmt.Errorf("unknown provider %q (available: log, porkbun, rfc2136)", name)
+	}
+}
 
 type updateHandler struct {
 	// keys maps TSIG key name (e.g. "mykey.") to its signer.
@@ -296,12 +323,14 @@ func newServer(mux *dns.ServeMux) *dns.Server {
 func main() {
 	var addrs []string
 	var configPath string
+	var providerName string
 
 	flag.Func("addr", "listen address for both UDP and TCP (repeatable; not required with systemd socket activation)", func(a string) error {
 		addrs = append(addrs, a)
 		return nil
 	})
 	flag.StringVar(&configPath, "config", "", "path to JSON config file")
+	flag.StringVar(&providerName, "provider", "log", "upstream DNS backend: log, porkbun, or rfc2136")
 	flag.Parse()
 
 	if configPath == "" {
@@ -314,7 +343,14 @@ func main() {
 		fmt.Fprintf(os.Stderr, "config: %v\n", err)
 		os.Exit(1)
 	}
-	handler := &updateHandler{keys: cfg.TSIGKeys(), cfg: cfg, provider: logging.NewDefault()}
+
+	provider, err := newProvider(providerName)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "provider: %v\n", err)
+		os.Exit(1)
+	}
+
+	handler := &updateHandler{keys: cfg.TSIGKeys(), cfg: cfg, provider: provider}
 	mux := dns.NewServeMux()
 	for _, z := range cfg.Zones {
 		mux.Handle(z, handler)

@@ -21,10 +21,9 @@ The response will be received once the upstream update is confirmed.
 
 ## Configuration
 
-`ddns-gateway` is configured via JSON config file.
-This file includes the following settings:
+`ddns-gateway` is configured via a JSON config file (see `example.json`):
 
-```
+```json
 {
     "zones": ["example.com."],
     "tsigs": {
@@ -33,28 +32,62 @@ This file includes the following settings:
     "rules": [
         {
             "key": "key1",
-            "name": "key1.example.com",
+            "name": "foo.example.com",
             "type": ["A", "AAAA"],
             "action": ["add"]
         },
         {
             "key": "key1",
-            "name": "key1.example.com",
+            "name": "foo.example.com",
             "type": ["ANY"],
-            "action": ["delete-name"]
-        },
-        {
-            "key": "key2",
-            "name": "key2.example.com",
-            "type": ["A", "AAAA"],
-            "action": ["add", "delete-rrset"]
-        },
-        {
-            "key": "key2",
-            "name": "_acme-challenge.key2.example.com",
-            "type": ["TXT"],
-            "action": ["add", "delete-rrset"]
+            "action": ["delete"]
         }
     ]
 }
+```
+
+Fields:
+
+- **`zones`** — the DNS zones this server is authoritative for. Updates outside
+  these zones are refused.
+- **`tsigs`** — maps a TSIG key name to its base64-encoded shared secret. Secrets
+  may also be supplied as systemd credentials named `ddns-gateway.tsig.<key>`,
+  which take precedence and keep secrets out of the config file.
+- **`rules`** — authorization rules. An UPDATE operation is permitted only if some
+  rule matches its key, name, record type, and action. If `rules` is empty,
+  every authenticated key is allowed (not recommended for production).
+  - `type` — a list of record types, or `["ANY"]` to match all types.
+  - `action` — `add` and/or `delete`. A single `delete` covers all RFC 2136
+    delete forms (delete one record, delete an RRset, and delete all records at
+    a name); a full-name delete carries record type `ANY`, so authorizing it
+    requires a rule with `"type": ["ANY"]`.
+
+## Running
+
+```sh
+ddns-gateway -config example.json -addr :8053 [-provider PROVIDER]
+```
+
+The `-provider` flag selects the upstream backend that validated updates are
+proxied to:
+
+- **`log`** (default) — logs each operation and makes no real changes; useful
+  for testing.
+- **`porkbun`** — the Porkbun HTTP API. Reads `PORKBUN_API_KEY` and
+  `PORKBUN_SECRET_API_KEY` from the environment.
+- **`rfc2136`** — forwards to another RFC 2136 server. Reads `DNSUPDATE_*`
+  environment variables (see `internal/dnsapi/rfc2136`).
+
+`-addr` may be repeated to listen on multiple addresses. Under systemd socket
+activation the listeners are inherited and `-addr` is not required.
+
+Clients use the standard `nsupdate` tool. For example, against the config above:
+
+```sh
+nsupdate -p 8053 -y hmac-sha256:key1:YXNkZmFzZGYK <<EOF
+zone example.com
+update delete foo.example.com
+update add foo.example.com 300 A 10.0.0.1
+send
+EOF
 ```

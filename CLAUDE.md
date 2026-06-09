@@ -16,17 +16,17 @@ Uses Nix + direnv (`shell.nix` / `.envrc`). Enter the environment with `direnv a
 # Build all commands
 go build ./...
 
-# Build a specific command
-go build ./cmd/nsupdate/
-
 # Run tests
 go test ./...
 
 # Run a single test
 go test ./path/to/package -run TestName
 
-# Run the nsupdate example
-go run ./cmd/nsupdate/ -zone example.com. -interface eth0 [-hostname foo] [-key <base64-tsig-key>]
+# Run the server (log provider, no real changes)
+go run ./cmd/ddns-gateway -config example.json -addr :8053
+
+# Exercise a provider directly without the DNS layer
+go run ./cmd/dnsapi log retrieve example.com
 ```
 
 ## Architecture
@@ -52,6 +52,30 @@ Update section semantics:
 
 ### Current code
 
-`cmd/nsupdate/` — standalone CLI that constructs a DNS UPDATE message to replace all A/AAAA records for a hostname with the current addresses of a named network interface. TSIG signing is optional. Currently only prints the message; the actual client send is commented out.
+The server (`cmd/ddns-gateway`) is the product. The request flow is:
 
-The intended server (accepting inbound DNS UPDATE and proxying to HTTP APIs) is not yet implemented.
+1. `cmd/ddns-gateway/main.go` — listens for UDP/TCP DNS UPDATE (directly via
+   `-addr` or via systemd socket activation), verifies TSIG against the keys in
+   the config, parses the request, checks per-key authorization, then dispatches
+   each operation to a `dnsapi.Provider`. The `-provider` flag selects the
+   backend (`log`, `porkbun`, or `rfc2136`).
+2. `internal/config` — loads the JSON config, loads TSIG secrets (including from
+   systemd credentials `ddns-gateway.tsig.<key>`), and answers authorization
+   queries against the `rules`.
+3. `internal/update` — classifies the RFC 2136 Update section into typed `Op`s
+   (Add, DeleteRecord, DeleteRRSet, DeleteName).
+4. `internal/dnsapi` — the `Provider` interface, with implementations:
+   `logging` (no-op logger), `porkbun` (HTTP API), and `rfc2136` (forward to
+   another RFC 2136 server).
+
+`cmd/dnsapi` is a CLI for exercising a `Provider` implementation directly,
+without the DNS layer.
+
+The authorization model in `internal/config` is intentionally coarse: actions
+are just `add` and `delete` (every delete form maps to `delete`). Prerequisites
+and SIG(0) are not implemented.
+
+Superseded prototypes and non-essential extras (the portable systemd image, the
+PowerShell nsupdate port, the fail2ban configs, an earlier monolithic server
+prototype, and a Go nsupdate client) live untracked under `./_old` (the `_`
+prefix keeps them out of both git and the Go module build).

@@ -1,6 +1,22 @@
 
 run-server:
-    go run ./cmd/proxy -addr :8053 -config example.json
+    go run ./cmd/ddns-gateway -addr :8053 -config example.json
+
+run-nsupdate:
+    #!/bin/sh
+    # lease 3600 420
+    nsupdate -l -p 8053 -y hmac-sha256:foo:$(echo -n asdfasdfasdf | base64) <<EOF
+    debug
+    zone example.com
+    update delete foo.example.com 0 IN AAAA fd00::1
+    update delete foo.example.com IN AAAA fd00::1
+    update delete foo.example.com 0 IN TXT
+    update delete foo.example.com 0 IN TXT ""
+    update delete foo.example.com 0 IN
+    update add foo.example.com 3600 IN AAAA fd00::1
+    send
+    EOF
+    # update add foo.example.com 3600 IN EUI48 ff-ff-ff-ff-ff-ff
 
 # A valid update
 run-nsupdate1:
@@ -28,33 +44,3 @@ run-nsupdate2:
 
 build:
     CGO_ENABLED=0 go build -o ddns-gateway ./cmd/ddns-gateway
-
-build-portable: build
-    #!/bin/sh
-    rm -rf _build_portable
-    rm -f ddns-gateway.raw
-
-    out=_build_portable
-
-    # Files
-    install -D -m 755 ddns-gateway \
-        $out/usr/bin/ddns-gateway
-    install -D -m 644 contrib/portable/os-release \
-        $out/usr/lib/os-release
-    install -D -m 644 contrib/portable/ddns-gateway.service \
-        $out/etc/systemd/system/ddns-gateway.service
-    install -D -m 644 contrib/portable/ddns-gateway.socket \
-        $out/etc/systemd/system/ddns-gateway.socket
-
-    # Required mountpoints
-    install -d $out/proc
-    install -d $out/sys
-    install -d $out/dev
-    install -d $out/run
-    install -d $out/tmp
-    install -d $out/etc
-    install -d $out/var/tmp
-    touch $out/etc/resolv.conf
-    touch $out/etc/machine-id
-
-    mksquashfs $out ddns-gateway.raw -all-root -repro

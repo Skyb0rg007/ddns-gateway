@@ -14,7 +14,7 @@
             "key": "key1",
             "name": "foo.example.com",
             "type": ["ANY"],
-            "action": ["delete-name"]
+            "action": ["delete"]
         }
     ]
 }
