@@ -1,7 +1,10 @@
 {
     "zones": ["example.com."],
     "tsigs": {
-        "key1": "YXNkZmFzZGYK"
+        "key1": {
+            "secret": "YXNkZmFzZGYK",
+            "algorithm": "hmac-sha256."
+        }
     },
     "rules": [
         {
