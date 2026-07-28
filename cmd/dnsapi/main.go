@@ -16,12 +16,6 @@
 //	delete-record   <domain> -name NAME -type TYPE -content CONTENT
 //	delete-rrset    <domain> -name NAME -type TYPE
 //	delete-name     <domain> -name NAME
-//
-// Commands (porkbun only):
-//
-//	retrieve-id       <domain> <id>
-//	retrieve-by-type  <domain> <type>
-//	edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]
 package main
 
 import (
@@ -29,12 +23,16 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"text/tabwriter"
 
+	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
+	"codeberg.org/miekg/dns/rdata"
+
 	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/logging"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/porkbun"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/rfc2136"
+	"github.com/Skyb0rg007/ddns-gateway/internal/provider"
+	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
 func main() {
@@ -47,7 +45,7 @@ func main() {
 	command := os.Args[2]
 	args := os.Args[3:]
 
-	provider, err := newProvider(providerName)
+	provider, err := provider.New(providerName)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -57,24 +55,6 @@ func main() {
 	if err := run(ctx, provider, command, args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
-	}
-}
-
-func newProvider(name string) (dnsapi.Provider, error) {
-	switch name {
-	case "log":
-		return logging.NewDefault(), nil
-	case "porkbun":
-		apiKey := os.Getenv("PORKBUN_API_KEY")
-		secretKey := os.Getenv("PORKBUN_SECRET_API_KEY")
-		if apiKey == "" || secretKey == "" {
-			return nil, fmt.Errorf("porkbun: PORKBUN_API_KEY and PORKBUN_SECRET_API_KEY must be set")
-		}
-		return porkbun.New(apiKey, secretKey), nil
-	case "rfc2136":
-		return rfc2136.NewFromEnv()
-	default:
-		return nil, fmt.Errorf("unknown provider %q (available: log, porkbun, rfc2136)", name)
 	}
 }
 
@@ -116,39 +96,48 @@ func cmdRetrieve(ctx context.Context, p dnsapi.Provider, args []string) error {
 
 func cmdAdd(ctx context.Context, p dnsapi.Provider, args []string) error {
 	fs := flag.NewFlagSet("add", flag.ContinueOnError)
-	var rec dnsapi.Record
-	fs.StringVar(&rec.Name, "name", "", "fully qualified record name (required)")
-	fs.StringVar(&rec.Type, "type", "", "DNS record type, e.g. A, AAAA (required)")
-	fs.StringVar(&rec.Content, "content", "", "record value (required)")
-	fs.StringVar(&rec.TTL, "ttl", "", "time to live in seconds (optional)")
+	var name, recordType, content, ttl string
+	fs.StringVar(&name, "name", "", "fully qualified record name (required)")
+	fs.StringVar(&recordType, "type", "", "DNS record type, e.g. A, AAAA (required)")
+	fs.StringVar(&content, "content", "", "record value (required)")
+	fs.StringVar(&ttl, "ttl", "0", "time to live in seconds")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: add <domain> -name NAME -type TYPE -content CONTENT [-ttl TTL]")
 	}
-	if rec.Name == "" || rec.Type == "" || rec.Content == "" {
+	if name == "" || recordType == "" || content == "" {
 		return fmt.Errorf("add: -name, -type, and -content are required")
 	}
-	return p.AddRecord(ctx, fs.Arg(0), rec)
+	rr, err := dns.New(fmt.Sprintf("%s %s IN %s %s", dnsutil.Fqdn(name), ttl, recordType, content))
+	if err != nil {
+		return fmt.Errorf("add: parse record: %w", err)
+	}
+	return applyOne(ctx, p, fs.Arg(0), update.OpAdd, rr)
 }
 
 func cmdDeleteRecord(ctx context.Context, p dnsapi.Provider, args []string) error {
 	fs := flag.NewFlagSet("delete-record", flag.ContinueOnError)
-	var rec dnsapi.Record
-	fs.StringVar(&rec.Name, "name", "", "fully qualified record name (required)")
-	fs.StringVar(&rec.Type, "type", "", "DNS record type (required)")
-	fs.StringVar(&rec.Content, "content", "", "record value to match (required)")
+	var name, recordType, content string
+	fs.StringVar(&name, "name", "", "fully qualified record name (required)")
+	fs.StringVar(&recordType, "type", "", "DNS record type (required)")
+	fs.StringVar(&content, "content", "", "record value to match (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: delete-record <domain> -name NAME -type TYPE -content CONTENT")
 	}
-	if rec.Name == "" || rec.Type == "" || rec.Content == "" {
+	if name == "" || recordType == "" || content == "" {
 		return fmt.Errorf("delete-record: -name, -type, and -content are required")
 	}
-	return p.DeleteRecord(ctx, fs.Arg(0), rec)
+	rr, err := dns.New(fmt.Sprintf("%s 0 IN %s %s", dnsutil.Fqdn(name), recordType, content))
+	if err != nil {
+		return fmt.Errorf("delete-record: parse record: %w", err)
+	}
+	rr.Header().Class = dns.ClassNONE
+	return applyOne(ctx, p, fs.Arg(0), update.OpDeleteRecord, rr)
 }
 
 func cmdDeleteRRSet(ctx context.Context, p dnsapi.Provider, args []string) error {
@@ -165,7 +154,15 @@ func cmdDeleteRRSet(ctx context.Context, p dnsapi.Provider, args []string) error
 	if name == "" || recordType == "" {
 		return fmt.Errorf("delete-rrset: -name and -type are required")
 	}
-	return p.DeleteRRSet(ctx, fs.Arg(0), name, recordType)
+	rrType, ok := dns.StringToType[strings.ToUpper(recordType)]
+	if !ok || rrType >= dns.TypeIXFR {
+		return fmt.Errorf("delete-rrset: unsupported type %q", recordType)
+	}
+	rr := &dns.RFC3597{
+		Hdr:     dns.Header{Name: dnsutil.Fqdn(name), Class: dns.ClassANY},
+		RFC3597: rdata.RFC3597{RRType: rrType},
+	}
+	return applyOne(ctx, p, fs.Arg(0), update.OpDeleteRRSet, rr)
 }
 
 func cmdDeleteName(ctx context.Context, p dnsapi.Provider, args []string) error {
@@ -181,7 +178,15 @@ func cmdDeleteName(ctx context.Context, p dnsapi.Provider, args []string) error 
 	if name == "" {
 		return fmt.Errorf("delete-name: -name is required")
 	}
-	return p.DeleteName(ctx, fs.Arg(0), name)
+	rr := &dns.ANY{Hdr: dns.Header{Name: dnsutil.Fqdn(name), Class: dns.ClassANY}}
+	return applyOne(ctx, p, fs.Arg(0), update.OpDeleteName, rr)
+}
+
+func applyOne(ctx context.Context, p dnsapi.Provider, zone string, kind update.OpKind, rr dns.RR) error {
+	return p.Apply(ctx, &update.Update{
+		Zone: dnsutil.Canonical(zone),
+		Ops:  []update.Op{{Kind: kind, RR: rr}},
+	})
 }
 
 // ---- output ----
@@ -218,9 +223,5 @@ Commands (all providers):
   delete-rrset    <domain> -name NAME -type TYPE
   delete-name     <domain> -name NAME
 
-Commands (porkbun only):
-  retrieve-id       <domain> <id>
-  retrieve-by-type  <domain> <type>
-  edit              <domain> <id> -name NAME -type TYPE -content CONTENT [-ttl TTL]
 `)
 }

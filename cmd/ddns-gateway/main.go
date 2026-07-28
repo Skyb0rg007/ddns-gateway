@@ -13,127 +13,140 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"codeberg.org/miekg/dns"
+	"codeberg.org/miekg/dns/dnsutil"
 	"golang.org/x/sys/unix"
 
 	"github.com/Skyb0rg007/ddns-gateway/internal/config"
 	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/logging"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/porkbun"
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi/rfc2136"
+	"github.com/Skyb0rg007/ddns-gateway/internal/provider"
 	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
-// newProvider constructs the upstream DNS backend that authorized UPDATE
-// operations are proxied to.
-//
-//	log      logs each operation and makes no real changes (default)
-//	porkbun  Porkbun HTTP API; reads PORKBUN_API_KEY and PORKBUN_SECRET_API_KEY
-//	rfc2136  forwards to another RFC 2136 server; reads DNSUPDATE_* (see the
-//	         rfc2136 package docs)
-func newProvider(name string) (dnsapi.Provider, error) {
-	switch name {
-	case "log":
-		return logging.NewDefault(), nil
-	case "porkbun":
-		apiKey := os.Getenv("PORKBUN_API_KEY")
-		secretKey := os.Getenv("PORKBUN_SECRET_API_KEY")
-		if apiKey == "" || secretKey == "" {
-			return nil, fmt.Errorf("porkbun: PORKBUN_API_KEY and PORKBUN_SECRET_API_KEY must be set")
-		}
-		return porkbun.New(apiKey, secretKey), nil
-	case "rfc2136":
-		return rfc2136.NewFromEnv()
-	default:
-		return nil, fmt.Errorf("unknown provider %q (available: log, porkbun, rfc2136)", name)
-	}
-}
-
 type updateHandler struct {
 	// keys maps TSIG key name (e.g. "mykey.") to its signer.
-	keys     map[string]dns.HmacTSIG
+	keys     map[string]config.Key
 	cfg      *config.Config
 	provider dnsapi.Provider
+	sem      chan struct{}
 }
 
 func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg) {
 	// logLine is set at every return path and emitted once via defer.
+	start := time.Now()
 	var logLine string
-	defer func() { log.Printf("from=%s %s", w.RemoteAddr(), logLine) }()
+	rcode := uint16(dns.RcodeSuccess)
+	defer func() {
+		log.Printf("request_id=%04x from=%s rcode=%s duration=%s %s",
+			r.ID, w.RemoteAddr(), dns.RcodeToString[rcode], time.Since(start).Round(time.Microsecond), logLine)
+	}()
 
 	if err := r.Unpack(); err != nil {
+		rcode = dns.RcodeFormatError
 		logLine = fmt.Sprintf("status=invalid reason=%q", "unpack: "+err.Error())
-		sendRcode(w, r, dns.RcodeFormatError, tsigResponseState{})
+		sendRcode(w, r, rcode, tsigResponseState{})
 		return
 	}
 
 	if r.Opcode != dns.OpcodeUpdate {
+		rcode = dns.RcodeRefused
 		logLine = fmt.Sprintf("status=invalid reason=%q", dns.OpcodeToString[r.Opcode]+" is not UPDATE")
-		sendRcode(w, r, dns.RcodeRefused, tsigResponseState{})
+		sendRcode(w, r, rcode, tsigResponseState{})
 		return
 	}
 
-	// Authenticate via TSIG if the request carries one.
-	tsig := findTSIG(r)
+	// Authentication is mandatory: provider credentials must never be exposed
+	// through an unsigned UPDATE path.
+	tsig, err := requestTSIG(r)
+	if err != nil {
+		rcode = dns.RcodeFormatError
+		logLine = fmt.Sprintf("status=invalid reason=%q", err.Error())
+		sendRcode(w, r, rcode, tsigResponseState{})
+		return
+	}
+	if tsig == nil {
+		rcode = dns.RcodeNotAuth
+		logLine = fmt.Sprintf("status=unauthenticated reason=%q", "TSIG is required")
+		sendRcode(w, r, rcode, tsigResponseState{})
+		return
+	}
 	var tsigState tsigResponseState
-	var keyName string
-	if tsig != nil {
-		keyName = tsig.Header().Name
-		signer, ok := h.keys[keyName]
-		if !ok {
-			logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "unknown TSIG key")
+	keyName := dnsutil.Canonical(tsig.Header().Name)
+	key, ok := h.keys[keyName]
+	if !ok || dnsutil.Canonical(tsig.Algorithm) != key.Algorithm {
+		rcode = dns.RcodeNotAuth
+		logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "unknown TSIG key or algorithm")
+		sendTSIGError(w, r, tsig, dns.RcodeBadKey)
+		return
+	}
+	opts := &dns.TSIGOption{}
+	if err := dns.TSIGVerify(r, key.Signer, opts); err != nil {
+		rcode = dns.RcodeNotAuth
+		logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "TSIG verify: "+err.Error())
+		switch {
+		case errors.Is(err, dns.ErrTime):
+			// BADTIME: the key is valid, so the response is signed and
+			// carries the server's time for the client to correct and retry.
+			sendBadTime(w, r, tsig, key.Signer)
+		case errors.Is(err, dns.ErrKey):
 			sendTSIGError(w, r, tsig, dns.RcodeBadKey)
-			return
+		default:
+			sendTSIGError(w, r, tsig, dns.RcodeBadSig)
 		}
-		opts := &dns.TSIGOption{}
-		if err := dns.TSIGVerify(r, signer, opts); err != nil {
-			logLine = fmt.Sprintf("status=unauthenticated key=%q reason=%q", keyName, "TSIG verify: "+err.Error())
-			switch {
-			case errors.Is(err, dns.ErrTime):
-				// BADTIME: the key is valid, so the response is signed and
-				// carries the server's time for the client to correct and retry.
-				sendBadTime(w, r, tsig, signer)
-			case errors.Is(err, dns.ErrKey):
-				sendTSIGError(w, r, tsig, dns.RcodeBadKey)
-			default:
-				sendTSIGError(w, r, tsig, dns.RcodeBadSig)
-			}
-			return
-		}
-		tsigState = tsigResponseState{
-			keyName:    keyName,
-			algorithm:  tsig.Algorithm,
-			signer:     signer,
-			requestMAC: opts.RequestMAC,
-		}
+		return
+	}
+	tsigState = tsigResponseState{
+		keyName:    keyName,
+		algorithm:  key.Algorithm,
+		signer:     key.Signer,
+		requestMAC: opts.RequestMAC,
 	}
 
 	upd, err := update.Parse(r)
 	if err != nil {
+		rcode = update.Rcode(err)
 		logLine = fmt.Sprintf("status=invalid reason=%q", "parse: "+err.Error())
-		sendRcode(w, r, dns.RcodeFormatError, tsigState)
+		sendRcode(w, r, rcode, tsigState)
 		return
 	}
 
 	// Check per-TSIG authorization for each operation.
-	if tsig != nil {
-		for _, op := range upd.Ops {
-			rrType := dns.RRToType(op.RR)
-			rrName := op.RR.Header().Name
-			if !h.cfg.Authorized(keyName, rrName, rrType, opAction(op.Kind)) {
-				logLine = fmt.Sprintf("status=unauthorized key=%q name=%q type=%s action=%s",
-					keyName, rrName, dns.TypeToString[rrType], opAction(op.Kind))
-				sendRcode(w, r, dns.RcodeRefused, tsigState)
-				return
-			}
+	for _, op := range upd.Ops {
+		rrType := dns.RRToType(op.RR)
+		rrName := op.RR.Header().Name
+		if !h.cfg.Authorized(keyName, rrName, rrType, opAction(op.Kind)) {
+			rcode = dns.RcodeRefused
+			logLine = fmt.Sprintf("status=unauthorized key=%q name=%q type=%s action=%s",
+				keyName, rrName, dns.TypeToString[rrType], opAction(op.Kind))
+			sendRcode(w, r, rcode, tsigState)
+			return
 		}
 	}
 
-	if err := applyUpdate(ctx, h.provider, upd); err != nil {
+	if h.sem != nil {
+		select {
+		case h.sem <- struct{}{}:
+			defer func() { <-h.sem }()
+		case <-ctx.Done():
+			rcode = dns.RcodeServerFailure
+			logLine = fmt.Sprintf("status=error key=%q reason=%q", keyName, ctx.Err())
+			sendRcode(w, r, rcode, tsigState)
+			return
+		default:
+			rcode = dns.RcodeServerFailure
+			logLine = fmt.Sprintf("status=busy key=%q", keyName)
+			sendRcode(w, r, rcode, tsigState)
+			return
+		}
+	}
+
+	if err := h.provider.Apply(ctx, upd); err != nil {
+		rcode = dnsapi.Rcode(err)
 		logLine = fmt.Sprintf("status=error key=%q reason=%q", keyName, err.Error())
-		sendRcode(w, r, dns.RcodeServerFailure, tsigState)
+		sendRcode(w, r, rcode, tsigState)
 		return
 	}
 
@@ -238,14 +251,21 @@ func sendBadTime(w dns.ResponseWriter, r *dns.Msg, reqTSIG *dns.TSIG, signer dns
 	}
 }
 
-// findTSIG returns the first TSIG record in the pseudo section, or nil.
-func findTSIG(r *dns.Msg) *dns.TSIG {
-	for _, rr := range r.Pseudo {
+// requestTSIG enforces RFC 8945's placement and uniqueness requirements.
+func requestTSIG(r *dns.Msg) (*dns.TSIG, error) {
+	var found *dns.TSIG
+	for i, rr := range r.Pseudo {
 		if t, ok := rr.(*dns.TSIG); ok {
-			return t
+			if found != nil {
+				return nil, errors.New("multiple TSIG records")
+			}
+			if i != len(r.Pseudo)-1 {
+				return nil, errors.New("TSIG is not the final additional record")
+			}
+			found = t
 		}
 	}
-	return nil
+	return found, nil
 }
 
 // opAction maps an update.OpKind to its config.Action string.
@@ -282,6 +302,9 @@ func sdNotify(state string) error {
 	socketAddr := &net.UnixAddr{
 		Name: name,
 		Net:  "unixgram",
+	}
+	if strings.HasPrefix(socketAddr.Name, "@") {
+		socketAddr.Name = "\x00" + socketAddr.Name[1:]
 	}
 	conn, err := net.DialUnix(socketAddr.Net, nil, socketAddr)
 	if err != nil {
@@ -329,55 +352,6 @@ func activationFiles() []*os.File {
 	return files
 }
 
-// applyUpdate dispatches each operation in upd to the provider in order,
-// returning on the first error.
-func applyUpdate(ctx context.Context, p dnsapi.Provider, upd *update.Update) error {
-	for _, op := range upd.Ops {
-		hdr := op.RR.Header()
-		name := hdr.Name
-		typeName := dns.TypeToString[dns.RRToType(op.RR)]
-
-		var err error
-		switch op.Kind {
-		case update.OpAdd:
-			err = p.AddRecord(ctx, upd.Zone, dnsapi.Record{
-				Name:    name,
-				Type:    typeName,
-				Content: rrContent(op.RR),
-				TTL:     strconv.FormatUint(uint64(hdr.TTL), 10),
-			})
-		case update.OpDeleteRecord:
-			err = p.DeleteRecord(ctx, upd.Zone, dnsapi.Record{
-				Name:    name,
-				Type:    typeName,
-				Content: rrContent(op.RR),
-			})
-		case update.OpDeleteRRSet:
-			err = p.DeleteRRSet(ctx, upd.Zone, name, typeName)
-		case update.OpDeleteName:
-			err = p.DeleteName(ctx, upd.Zone, name)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// rrContent extracts the RDATA portion of a dns.RR's zone-file string
-// representation (everything after "name TTL CLASS TYPE").
-func rrContent(rr dns.RR) string {
-	// dns.RR.String() returns tab-separated fields:
-	// name \t TTL \t CLASS \t TYPE \t <rdata...>
-	s := rr.String()
-	for i := 0; i < 4; i++ {
-		if j := strings.IndexByte(s, '\t'); j >= 0 {
-			s = s[j+1:]
-		}
-	}
-	return s
-}
-
 func newServer(mux *dns.ServeMux) *dns.Server {
 	srv := dns.NewServer()
 	srv.Handler = mux
@@ -389,6 +363,7 @@ func main() {
 	var addrs []string
 	var configPath string
 	var providerName string
+	var maxConcurrentUpdates int
 
 	flag.Func("addr", "listen address for both UDP and TCP (repeatable; not required with systemd socket activation)", func(a string) error {
 		addrs = append(addrs, a)
@@ -396,10 +371,15 @@ func main() {
 	})
 	flag.StringVar(&configPath, "config", "", "path to JSON config file")
 	flag.StringVar(&providerName, "provider", "log", "upstream DNS backend: log, porkbun, or rfc2136")
+	flag.IntVar(&maxConcurrentUpdates, "max-concurrent-updates", 32, "maximum updates executing against the provider")
 	flag.Parse()
 
 	if configPath == "" {
 		fmt.Fprintln(os.Stderr, "-config is required")
+		os.Exit(1)
+	}
+	if maxConcurrentUpdates < 1 {
+		fmt.Fprintln(os.Stderr, "-max-concurrent-updates must be at least 1")
 		os.Exit(1)
 	}
 
@@ -409,13 +389,18 @@ func main() {
 		os.Exit(1)
 	}
 
-	provider, err := newProvider(providerName)
+	provider, err := provider.New(providerName)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "provider: %v\n", err)
 		os.Exit(1)
 	}
 
-	handler := &updateHandler{keys: cfg.TSIGKeys(), cfg: cfg, provider: provider}
+	handler := &updateHandler{
+		keys:     cfg.TSIGKeys(),
+		cfg:      cfg,
+		provider: provider,
+		sem:      make(chan struct{}, maxConcurrentUpdates),
+	}
 	mux := dns.NewServeMux()
 	for _, z := range cfg.Zones {
 		mux.Handle(z, handler)
@@ -472,10 +457,8 @@ func main() {
 		}
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-
-	sdNotify("READY=1")
 
 	// started[i] is closed by NotifyStartedFunc once server i is listening.
 	// Servers that fail before reaching the listen loop never close it, so
@@ -512,13 +495,37 @@ func main() {
 		}()
 	}
 
+	allStarted := true
+	for _, ch := range started {
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			allStarted = false
+		}
+		if !allStarted {
+			break
+		}
+	}
+	if allStarted {
+		if err := sdNotify("READY=1"); err != nil {
+			log.Printf("systemd READY notification failed: %v", err)
+		}
+	}
+
 	<-ctx.Done()
 	log.Println("shutting down")
-	sdNotify("STOPPING=1")
+	if err := sdNotify("STOPPING=1"); err != nil {
+		log.Printf("systemd STOPPING notification failed: %v", err)
+	}
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelShutdown()
 	for i, srv := range servers {
 		select {
 		case <-started[i]:
-			srv.Shutdown(context.Background())
+			srv.Shutdown(shutdownCtx)
+			if err := shutdownCtx.Err(); err != nil {
+				log.Printf("server shutdown deadline exceeded: %v", err)
+			}
 		default:
 		}
 	}

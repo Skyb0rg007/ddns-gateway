@@ -1,7 +1,13 @@
 // Package dnsapi defines a common interface for DNS record management APIs.
 package dnsapi
 
-import "context"
+import (
+	"context"
+	"errors"
+
+	"codeberg.org/miekg/dns"
+	"github.com/Skyb0rg007/ddns-gateway/internal/update"
+)
 
 // Record is a DNS resource record.
 // Name, Type, and Content identify the record; TTL is optional for writes.
@@ -16,24 +22,30 @@ type Record struct {
 	TTL     string // time-to-live in seconds; optional for writes
 }
 
-// Provider is an abstract DNS record management API. The methods correspond
-// directly to the four update operations defined in RFC 2136 §3.4.2, plus
-// Retrieve for inspection.
+// Provider applies a complete parsed DNS UPDATE. Keeping the batch intact lets
+// transactional providers preserve RFC 2136 atomicity and lets HTTP providers
+// preflight and serialize the full mutation plan.
 type Provider interface {
-	// AddRecord adds a single RR to an RRset. (RFC 2136 §3.4.2.2)
-	AddRecord(ctx context.Context, domain string, rec Record) error
-
-	// DeleteRecord removes the specific RR from its RRset, matched by
-	// Name, Type, and Content. (RFC 2136 §3.4.2.5)
-	DeleteRecord(ctx context.Context, domain string, rec Record) error
-
-	// DeleteRRSet removes all records of the given type at name.
-	// (RFC 2136 §3.4.2.4)
-	DeleteRRSet(ctx context.Context, domain, name, recordType string) error
-
-	// DeleteName removes all records at name. (RFC 2136 §3.4.2.3)
-	DeleteName(ctx context.Context, domain, name string) error
+	Apply(ctx context.Context, update *update.Update) error
 
 	// Retrieve returns all DNS records for domain.
 	Retrieve(ctx context.Context, domain string) ([]Record, error)
+}
+
+// ResponseError lets a provider select a protocol-appropriate response code.
+type ResponseError struct {
+	Code uint16
+	Err  error
+}
+
+func (e *ResponseError) Error() string { return e.Err.Error() }
+func (e *ResponseError) Unwrap() error { return e.Err }
+
+// Rcode maps provider errors to a DNS response code.
+func Rcode(err error) uint16 {
+	var responseErr *ResponseError
+	if errors.As(err, &responseErr) {
+		return responseErr.Code
+	}
+	return dns.RcodeServerFailure
 }

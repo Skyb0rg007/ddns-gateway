@@ -21,8 +21,10 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"codeberg.org/miekg/dns/rdata"
 
 	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
+	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
 // Client forwards DNS record operations to an upstream RFC 2136 server.
@@ -57,22 +59,46 @@ func NewFromEnv() (*Client, error) {
 
 	tsigKey := os.Getenv("DNSUPDATE_TSIG_KEY")
 	tsigSecret := os.Getenv("DNSUPDATE_TSIG_SECRET")
-	if tsigKey != "" && tsigSecret != "" {
+	tsigAlgorithm := os.Getenv("DNSUPDATE_TSIG_ALGORITHM")
+	if (tsigKey == "") != (tsigSecret == "") {
+		return nil, errors.New("rfc2136: DNSUPDATE_TSIG_KEY and DNSUPDATE_TSIG_SECRET must be set together")
+	}
+	if tsigKey == "" && tsigAlgorithm != "" {
+		return nil, errors.New("rfc2136: DNSUPDATE_TSIG_ALGORITHM requires a TSIG key and secret")
+	}
+	if tsigKey != "" {
 		secret, err := base64.StdEncoding.DecodeString(tsigSecret)
 		if err != nil {
 			return nil, fmt.Errorf("rfc2136: decode DNSUPDATE_TSIG_SECRET: %w", err)
 		}
-		algo := os.Getenv("DNSUPDATE_TSIG_ALGORITHM")
+		if len(secret) == 0 {
+			return nil, errors.New("rfc2136: DNSUPDATE_TSIG_SECRET decodes to an empty secret")
+		}
+		algo := tsigAlgorithm
 		if algo == "" {
 			algo = dns.HmacSHA256
 		}
-		algo = dnsutil.Fqdn(algo)
+		algo = dnsutil.Canonical(algo)
+		switch algo {
+		case dns.HmacSHA256, dns.HmacSHA384, dns.HmacSHA512:
+		default:
+			return nil, fmt.Errorf("rfc2136: unsupported TSIG algorithm %q", algo)
+		}
 		c.tsigKey = dnsutil.Canonical(tsigKey)
 		c.tsigAlgo = algo
 		c.tsigSigner = &dns.HmacTSIG{Secret: secret}
 	}
 
 	return c, nil
+}
+
+// Apply forwards the complete operation list in one upstream transaction.
+func (c *Client) Apply(ctx context.Context, upd *update.Update) error {
+	records := make([]dns.RR, len(upd.Ops))
+	for i, op := range upd.Ops {
+		records[i] = op.RR
+	}
+	return c.sendUpdate(ctx, upd.Zone, records)
 }
 
 // AddRecord adds a single RR to an RRset.
@@ -103,16 +129,14 @@ func (c *Client) DeleteRRSet(ctx context.Context, domain, name, recordType strin
 	if !ok {
 		return fmt.Errorf("rfc2136: DeleteRRSet: unknown type %q", recordType)
 	}
-	newFn, ok := dns.TypeToRR[rrType]
-	if !ok {
-		return fmt.Errorf("rfc2136: DeleteRRSet: unsupported type %q", recordType)
-	}
 	// RFC 2136 §3.4.2.4: CLASS=ANY, TTL=0, no RDATA
-	rr := newFn()
-	hdr := rr.Header()
-	hdr.Name = dnsutil.Fqdn(name)
-	hdr.Class = dns.ClassANY
-	hdr.TTL = 0
+	rr := &dns.RFC3597{
+		Hdr: dns.Header{
+			Name:  dnsutil.Fqdn(name),
+			Class: dns.ClassANY,
+		},
+		RFC3597: rdata.RFC3597{RRType: rrType},
+	}
 	return c.sendUpdate(ctx, domain, []dns.RR{rr})
 }
 
@@ -140,24 +164,26 @@ func (c *Client) sendUpdate(ctx context.Context, zone string, updates []dns.RR) 
 	msg.Opcode = dns.OpcodeUpdate
 	msg.Ns = append(msg.Ns, updates...)
 
+	var requestMAC string
 	if c.tsigSigner != nil {
 		msg.Pseudo = append(msg.Pseudo, dns.NewTSIG(c.tsigKey, c.tsigAlgo, 300))
 		opts := &dns.TSIGOption{}
 		if err := dns.TSIGSign(msg, c.tsigSigner, opts); err != nil {
 			return fmt.Errorf("rfc2136: TSIGSign: %w", err)
 		}
+		requestMAC = opts.RequestMAC
 	}
 
 	ctx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
-	reply, err := dns.Exchange(ctx, msg, "udp", c.nameserver)
+	reply, err := dns.Exchange(ctx, msg, "tcp", c.nameserver)
 	if err != nil {
 		return fmt.Errorf("rfc2136: exchange: %w", err)
 	}
 
 	if c.tsigSigner != nil {
-		opts := &dns.TSIGOption{}
+		opts := &dns.TSIGOption{RequestMAC: requestMAC}
 		if err := dns.TSIGVerify(reply, c.tsigSigner, opts); err != nil {
 			return fmt.Errorf("rfc2136: TSIG verify on reply: %w", err)
 		}
