@@ -74,7 +74,7 @@ Items are checked only after implementation and relevant verification pass.
 - [x] Add partial-failure and concurrent-update coverage.
 - [x] Add fuzz tests for UPDATE parsing.
 - [x] Add CI for formatting, vet, tests, race tests, and Nix builds.
-- [ ] Ensure the Nix source and build include all versioned tests and commands.
+- [x] Ensure the Nix source and build include all versioned tests and commands.
 
 ## Maintainability and documentation
 
@@ -84,4 +84,4 @@ Items are checked only after implementation and relevant verification pass.
 - [x] Document authentication defaults, prerequisites, atomicity limitations, and supported record types.
 - [x] Recommend Porkbun domain/IP-restricted API keys and systemd credentials.
 - [x] Update outdated project claims and operational guidance.
-- [ ] Run `gofmt`, `go vet`, `go test`, `go test -race`, and the Nix build successfully.
+- [x] Run `gofmt`, `go vet`, `go test`, `go test -race`, and the Nix build successfully.
