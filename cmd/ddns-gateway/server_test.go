@@ -126,7 +126,14 @@ func startServerWithSemaphore(t *testing.T, cfg *config.Config, prov dnsapi.Prov
 	srv.PacketConn = pc
 	srv.Handler = mux
 	srv.MsgAcceptFunc = acceptUpdate
+	started := make(chan struct{})
+	srv.NotifyStartedFunc = func(context.Context) { close(started) }
 	go func() { _ = srv.ListenAndServe() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("UDP server did not start")
+	}
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	return pc.LocalAddr().String()
 }
@@ -144,7 +151,14 @@ func startTCPServer(t *testing.T, cfg *config.Config, prov dnsapi.Provider) stri
 	}
 	srv := newServer(mux)
 	srv.Listener = ln
+	started := make(chan struct{})
+	srv.NotifyStartedFunc = func(context.Context) { close(started) }
 	go func() { _ = srv.ListenAndServe() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("TCP server did not start")
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()

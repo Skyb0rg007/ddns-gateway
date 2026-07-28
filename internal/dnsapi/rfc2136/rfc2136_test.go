@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"codeberg.org/miekg/dns"
 
@@ -83,7 +84,14 @@ func startUpstream(t *testing.T, u *upstream) string {
 		}
 		return dns.DefaultMsgAcceptFunc(m)
 	}
+	started := make(chan struct{})
+	srv.NotifyStartedFunc = func(context.Context) { close(started) }
 	go func() { _ = srv.ListenAndServe() }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("upstream server did not start")
+	}
 	t.Cleanup(func() { srv.Shutdown(context.Background()) })
 	return ln.Addr().String()
 }
