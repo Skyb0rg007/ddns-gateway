@@ -13,7 +13,6 @@ import (
 
 	"codeberg.org/miekg/dns"
 
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
@@ -48,26 +47,6 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.requireGetAuth(r)
 		f.writeJSON(w, retrieveResponse{Status: "SUCCESS", Records: f.records})
 
-	case parts[1] == "retrieveByNameType" && r.Method == http.MethodGet:
-		f.requireGetAuth(r)
-		typ := parts[3]
-		sub := ""
-		if len(parts) >= 5 {
-			sub = parts[4]
-		}
-		var out []recordJSON
-		for _, rec := range f.records {
-			if !strings.EqualFold(rec.Type, typ) {
-				continue
-			}
-			recSubdomain, _ := subdomainOf(rec.Name, "example.com")
-			if sub != "" && !strings.EqualFold(recSubdomain, sub) {
-				continue
-			}
-			out = append(out, rec)
-		}
-		f.writeJSON(w, retrieveResponse{Status: "SUCCESS", Records: out})
-
 	case parts[1] == "create" && r.Method == http.MethodPost:
 		var body createRequest
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -76,7 +55,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		f.creates = append(f.creates, body)
 		f.keys = append(f.keys, r.Header.Get("Idempotency-Key"))
-		f.writeJSON(w, createResponse{Status: "SUCCESS", ID: "new-id"})
+		f.writeJSON(w, map[string]string{"status": "SUCCESS", "id": "new-id"})
 
 	case parts[1] == "delete" && r.Method == http.MethodPost:
 		id := parts[3]
@@ -123,142 +102,6 @@ func newTestClient(t *testing.T, ts *httptest.Server) *Client {
 	}
 	c.baseURL = u
 	return c
-}
-
-func TestRetrieve(t *testing.T) {
-	f := &fakeAPI{t: t, records: []recordJSON{
-		{ID: "1", Name: "host.example.com", Type: "A", Content: "10.0.0.1", TTL: "600"},
-		{ID: "2", Name: "example.com", Type: "MX", Content: "mail.example.com", Prio: "10", TTL: "3600"},
-	}}
-	ts := f.server()
-	defer ts.Close()
-
-	recs, err := newTestClient(t, ts).Retrieve(context.Background(), "example.com")
-	if err != nil {
-		t.Fatalf("Retrieve: %v", err)
-	}
-	if len(recs) != 2 {
-		t.Fatalf("got %d records, want 2", len(recs))
-	}
-	// MX content must be reconstructed with its priority prefix.
-	var mx *dnsapi.Record
-	for i := range recs {
-		if recs[i].Type == "MX" {
-			mx = &recs[i]
-		}
-	}
-	if mx == nil {
-		t.Fatal("MX record missing")
-	}
-	if mx.Content != "10 mail.example.com" {
-		t.Errorf("MX content = %q, want %q", mx.Content, "10 mail.example.com")
-	}
-}
-
-func TestAddRecordA(t *testing.T) {
-	f := &fakeAPI{t: t}
-	ts := f.server()
-	defer ts.Close()
-
-	err := newTestClient(t, ts).AddRecord(context.Background(), "example.com", dnsapi.Record{
-		Name: "host.example.com.", Type: "A", Content: "10.0.0.1", TTL: "300",
-	})
-	if err != nil {
-		t.Fatalf("AddRecord: %v", err)
-	}
-	if len(f.creates) != 1 {
-		t.Fatalf("got %d create calls, want 1", len(f.creates))
-	}
-	got := f.creates[0]
-	want := createRequest{APIKey: "ak", SecretKey: "sk", Type: "A", Name: "host", Content: "10.0.0.1", TTL: 300}
-	if got != want {
-		t.Errorf("create body = %+v, want %+v", got, want)
-	}
-}
-
-func TestAddRecordMXSplitsPriority(t *testing.T) {
-	f := &fakeAPI{t: t}
-	ts := f.server()
-	defer ts.Close()
-
-	// Apex MX with a priority embedded in the zone-file content.
-	err := newTestClient(t, ts).AddRecord(context.Background(), "example.com", dnsapi.Record{
-		Name: "example.com.", Type: "MX", Content: "10 mail.example.com.",
-	})
-	if err != nil {
-		t.Fatalf("AddRecord: %v", err)
-	}
-	got := f.creates[0]
-	if got.Name != "" {
-		t.Errorf("apex Name = %q, want empty", got.Name)
-	}
-	if got.Prio != 10 {
-		t.Errorf("Prio = %d, want %d", got.Prio, 10)
-	}
-	if got.Content != "mail.example.com." {
-		t.Errorf("Content = %q, want %q", got.Content, "mail.example.com.")
-	}
-}
-
-func TestDeleteRecordMatchesContentOnly(t *testing.T) {
-	f := &fakeAPI{t: t, records: []recordJSON{
-		{ID: "1", Name: "host.example.com", Type: "A", Content: "10.0.0.1"},
-		{ID: "2", Name: "host.example.com", Type: "A", Content: "10.0.0.2"},
-	}}
-	ts := f.server()
-	defer ts.Close()
-
-	err := newTestClient(t, ts).DeleteRecord(context.Background(), "example.com", dnsapi.Record{
-		Name: "host.example.com.", Type: "A", Content: "10.0.0.1",
-	})
-	if err != nil {
-		t.Fatalf("DeleteRecord: %v", err)
-	}
-	if len(f.deleted) != 1 || f.deleted[0] != "1" {
-		t.Errorf("deleted = %v, want [1]", f.deleted)
-	}
-}
-
-func TestDeleteRRSetDeletesAllOfType(t *testing.T) {
-	f := &fakeAPI{t: t, records: []recordJSON{
-		{ID: "1", Name: "host.example.com", Type: "A", Content: "10.0.0.1"},
-		{ID: "2", Name: "host.example.com", Type: "A", Content: "10.0.0.2"},
-		{ID: "3", Name: "host.example.com", Type: "AAAA", Content: "fd00::1"},
-	}}
-	ts := f.server()
-	defer ts.Close()
-
-	err := newTestClient(t, ts).DeleteRRSet(context.Background(), "example.com", "host.example.com.", "A")
-	if err != nil {
-		t.Fatalf("DeleteRRSet: %v", err)
-	}
-	if len(f.deleted) != 2 || !contains(f.deleted, "1") || !contains(f.deleted, "2") {
-		t.Errorf("deleted = %v, want [1 2]", f.deleted)
-	}
-	if contains(f.deleted, "3") {
-		t.Errorf("AAAA record (id 3) should not be deleted")
-	}
-}
-
-func TestDeleteNameDeletesAllAtName(t *testing.T) {
-	f := &fakeAPI{t: t, records: []recordJSON{
-		{ID: "1", Name: "host.example.com", Type: "A", Content: "10.0.0.1"},
-		{ID: "2", Name: "host.example.com", Type: "TXT", Content: `"hi"`},
-		{ID: "3", Name: "other.example.com", Type: "A", Content: "10.0.0.9"},
-	}}
-	ts := f.server()
-	defer ts.Close()
-
-	err := newTestClient(t, ts).DeleteName(context.Background(), "example.com", "host.example.com.")
-	if err != nil {
-		t.Fatalf("DeleteName: %v", err)
-	}
-	if len(f.deleted) != 2 || !contains(f.deleted, "1") || !contains(f.deleted, "2") {
-		t.Errorf("deleted = %v, want [1 2]", f.deleted)
-	}
-	if contains(f.deleted, "3") {
-		t.Errorf("other.example.com (id 3) should not be deleted")
-	}
 }
 
 func TestApplyPreflightsTypedContentAndSuppressesDuplicates(t *testing.T) {
@@ -322,6 +165,38 @@ func TestApplyCancelsAddThenDelete(t *testing.T) {
 	}
 }
 
+func TestApplyPlansEveryDeleteForm(t *testing.T) {
+	f := &fakeAPI{t: t, records: []recordJSON{
+		{ID: "1", Name: "host.example.com", Type: "A", Content: "192.0.2.1"},
+		{ID: "2", Name: "host.example.com", Type: "A", Content: "192.0.2.2"},
+		{ID: "3", Name: "host.example.com", Type: "AAAA", Content: "2001:db8::1"},
+		{ID: "4", Name: "other.example.com", Type: "A", Content: "192.0.2.4"},
+	}}
+	ts := f.server()
+	defer ts.Close()
+
+	specific := mustRR(t, "host.example.com. 0 IN A 192.0.2.1")
+	specific.Header().Class = dns.ClassNONE
+	set := mustRR(t, "host.example.com. 0 IN A 192.0.2.2")
+	set.Header().Class = dns.ClassANY
+	name := mustRR(t, "host.example.com. 0 IN ANY")
+	name.Header().Class = dns.ClassANY
+	err := newTestClient(t, ts).Apply(context.Background(), &update.Update{
+		Zone: "example.com.",
+		Ops: []update.Op{
+			{Kind: update.OpDeleteRecord, RR: specific},
+			{Kind: update.OpDeleteRRSet, RR: set},
+			{Kind: update.OpDeleteName, RR: name},
+		},
+	})
+	if err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	if got := strings.Join(f.deleted, ","); got != "1,2,3" {
+		t.Errorf("deleted IDs = %s, want 1,2,3", got)
+	}
+}
+
 func TestApplyRejectsUnsupportedTypeBeforeMutation(t *testing.T) {
 	f := &fakeAPI{t: t}
 	ts := f.server()
@@ -344,8 +219,11 @@ func TestResponseBodyLimit(t *testing.T) {
 		_, _ = w.Write(make([]byte, maxResponseBody+1))
 	}))
 	defer ts.Close()
-	if _, err := newTestClient(t, ts).Retrieve(context.Background(), "example.com"); err == nil {
-		t.Fatal("Retrieve succeeded, want oversized-response error")
+	err := newTestClient(t, ts).Apply(context.Background(), &update.Update{
+		Zone: "example.com.", Ops: []update.Op{{Kind: update.OpAdd, RR: mustRR(t, "host.example.com. 300 IN A 192.0.2.1")}},
+	})
+	if err == nil {
+		t.Fatal("Apply succeeded, want oversized-response error")
 	}
 }
 
@@ -357,7 +235,9 @@ func TestAPIErrorPreservesRequestMetadata(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(errorResponse{Status: "ERROR", Code: "RATE_LIMIT_EXCEEDED", Message: "slow down"})
 	}))
 	defer ts.Close()
-	_, err := newTestClient(t, ts).Retrieve(context.Background(), "example.com")
+	err := newTestClient(t, ts).Apply(context.Background(), &update.Update{
+		Zone: "example.com.", Ops: []update.Op{{Kind: update.OpAdd, RR: mustRR(t, "host.example.com. 300 IN A 192.0.2.1")}},
+	})
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		t.Fatalf("error = %v, want APIError", err)
@@ -380,7 +260,7 @@ func TestApplyReportsPartialHTTPFailure(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(errorResponse{Status: "ERROR", Code: "UPSTREAM", Message: "failed"})
 				return
 			}
-			_ = json.NewEncoder(w).Encode(createResponse{Status: "SUCCESS", ID: "1"})
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "SUCCESS", "id": "1"})
 		default:
 			http.Error(w, "unexpected", http.StatusBadRequest)
 		}
@@ -408,13 +288,4 @@ func mustRR(t *testing.T, value string) dns.RR {
 		t.Fatalf("dns.New(%q): %v", value, err)
 	}
 	return rr
-}
-
-func contains(s []string, v string) bool {
-	for _, x := range s {
-		if x == v {
-			return true
-		}
-	}
-	return false
 }

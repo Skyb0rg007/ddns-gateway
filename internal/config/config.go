@@ -33,40 +33,10 @@ type Config struct {
 	Rules []Rule `json:"rules"`
 }
 
-// TSIG configures one shared TSIG key. For compatibility, its JSON value may
-// be either a base64 string or an object containing secret and algorithm.
+// TSIG configures one shared TSIG key. encoding/json decodes Secret from base64.
 type TSIG struct {
 	Secret    []byte `json:"secret"`
 	Algorithm string `json:"algorithm,omitempty"`
-}
-
-func (t *TSIG) UnmarshalJSON(data []byte) error {
-	var legacy string
-	if err := json.Unmarshal(data, &legacy); err == nil {
-		secret, err := base64.StdEncoding.DecodeString(legacy)
-		if err != nil {
-			return fmt.Errorf("decode secret: %w", err)
-		}
-		t.Secret = secret
-		t.Algorithm = dns.HmacSHA256
-		return nil
-	}
-	type plain TSIG
-	var value struct {
-		Secret    string `json:"secret"`
-		Algorithm string `json:"algorithm"`
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&value); err != nil {
-		return err
-	}
-	secret, err := base64.StdEncoding.DecodeString(value.Secret)
-	if err != nil {
-		return fmt.Errorf("decode secret: %w", err)
-	}
-	*t = TSIG(plain{Secret: secret, Algorithm: value.Algorithm})
-	return nil
 }
 
 // Key is a validated TSIG key ready for request verification.

@@ -85,3 +85,13 @@ Items are checked only after implementation and relevant verification pass.
 - [x] Recommend Porkbun domain/IP-restricted API keys and systemd credentials.
 - [x] Update outdated project claims and operational guidance.
 - [x] Run `gofmt`, `go vet`, `go test`, `go test -race`, and the Nix build successfully.
+
+## Repository simplification
+
+- [x] Remove the auxiliary provider CLI and its parallel execution path.
+- [x] Reduce providers to the batch API used by the gateway.
+- [x] Remove custom configuration compatibility code in favor of standard JSON decoding.
+- [x] Make server and provider tests assert typed batches directly.
+- [x] Remove presentation helpers that are not part of runtime behavior.
+- [x] Update repository documentation to describe the smaller project.
+- [ ] Verify formatting, tests, race detection, vet, and Nix builds.

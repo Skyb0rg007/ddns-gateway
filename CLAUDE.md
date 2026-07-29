@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-This implements an "Authoritative DNS Server Proxy" — it accepts DNS UPDATE requests (RFC 2136), validates them via TSIG or SIG(0), then translates the updates into upstream HTTP API calls (e.g. Cloudflare, Porkbun). The goal is to enable secure TSIG-authenticated dynamic DNS updates against providers that only expose unauthenticated HTTP APIs.
+This implements an "Authoritative DNS Server Proxy" — it accepts DNS UPDATE requests (RFC 2136), validates them via TSIG, then translates the updates into upstream provider calls. The goal is to enable secure TSIG-authenticated dynamic DNS updates against providers that do not expose RFC 2136.
 
 ## Development Environment
 
@@ -25,8 +25,6 @@ go test ./path/to/package -run TestName
 # Run the server (log provider, no real changes)
 go run ./cmd/ddns-gateway -config example.json -addr :8053
 
-# Exercise a provider directly without the DNS layer
-go run ./cmd/dnsapi log retrieve example.com
 ```
 
 ## Architecture
@@ -64,12 +62,9 @@ The server (`cmd/ddns-gateway`) is the product. The request flow is:
    queries against the `rules`.
 3. `internal/update` — classifies the RFC 2136 Update section into typed `Op`s
    (Add, DeleteRecord, DeleteRRSet, DeleteName).
-4. `internal/dnsapi` — the `Provider` interface, with implementations:
+4. `internal/dnsapi` — the small batch-oriented `Provider` interface, with implementations:
    `logging` (no-op logger), `porkbun` (HTTP API), and `rfc2136` (forward to
    another RFC 2136 server).
-
-`cmd/dnsapi` is a CLI for exercising a `Provider` implementation directly,
-without the DNS layer.
 
 The authorization model in `internal/config` is intentionally coarse: actions
 are just `add` and `delete` (every delete form maps to `delete`). Prerequisites

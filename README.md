@@ -55,8 +55,7 @@ Fields:
 - **`zones`** — the DNS zones this server is authoritative for. Updates outside
   these zones are refused.
 - **`tsigs`** — maps a TSIG key name to a base64-encoded shared secret and
-  allowed algorithm. SHA-256, SHA-384, and SHA-512 are accepted. A legacy
-  base64 string is treated as SHA-256. Secrets may instead be supplied as
+  allowed algorithm. SHA-256, SHA-384, and SHA-512 are accepted. Secrets may instead be supplied as
   systemd credentials named `ddns-gateway.tsig.<key>`; credentials take
   precedence.
 - **`rules`** — authorization rules. An UPDATE operation is permitted only if some

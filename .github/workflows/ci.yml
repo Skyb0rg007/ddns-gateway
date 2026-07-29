@@ -18,7 +18,7 @@ jobs:
           cache: true
       - name: Check formatting
         run: |
-          files="$(gofmt -l cmd internal)"
+          files="$(gofmt -l cmd internal integration)"
           test -z "$files"
       - run: go vet ./...
       - run: go test ./...

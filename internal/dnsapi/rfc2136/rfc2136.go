@@ -21,9 +21,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
-	"codeberg.org/miekg/dns/rdata"
 
-	"github.com/Skyb0rg007/ddns-gateway/internal/dnsapi"
 	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
 
@@ -101,62 +99,6 @@ func (c *Client) Apply(ctx context.Context, upd *update.Update) error {
 	return c.sendUpdate(ctx, upd.Zone, records)
 }
 
-// AddRecord adds a single RR to an RRset.
-func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
-	rr, err := parseRR(rec)
-	if err != nil {
-		return fmt.Errorf("rfc2136: AddRecord: %w", err)
-	}
-	return c.sendUpdate(ctx, domain, []dns.RR{rr})
-}
-
-// DeleteRecord removes the specific RR from its RRset.
-func (c *Client) DeleteRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
-	rr, err := parseRR(rec)
-	if err != nil {
-		return fmt.Errorf("rfc2136: DeleteRecord: %w", err)
-	}
-	// RFC 2136 §3.4.2.5: CLASS=NONE, TTL=0
-	hdr := rr.Header()
-	hdr.Class = dns.ClassNONE
-	hdr.TTL = 0
-	return c.sendUpdate(ctx, domain, []dns.RR{rr})
-}
-
-// DeleteRRSet removes all records of the given type at name.
-func (c *Client) DeleteRRSet(ctx context.Context, domain, name, recordType string) error {
-	rrType, ok := dns.StringToType[strings.ToUpper(recordType)]
-	if !ok {
-		return fmt.Errorf("rfc2136: DeleteRRSet: unknown type %q", recordType)
-	}
-	// RFC 2136 §3.4.2.4: CLASS=ANY, TTL=0, no RDATA
-	rr := &dns.RFC3597{
-		Hdr: dns.Header{
-			Name:  dnsutil.Fqdn(name),
-			Class: dns.ClassANY,
-		},
-		RFC3597: rdata.RFC3597{RRType: rrType},
-	}
-	return c.sendUpdate(ctx, domain, []dns.RR{rr})
-}
-
-// DeleteName removes all records at name.
-func (c *Client) DeleteName(ctx context.Context, domain, name string) error {
-	// RFC 2136 §3.4.2.3: CLASS=ANY, TYPE=ANY, TTL=0, no RDATA
-	rr := &dns.ANY{
-		Hdr: dns.Header{
-			Name:  dnsutil.Fqdn(name),
-			Class: dns.ClassANY,
-		},
-	}
-	return c.sendUpdate(ctx, domain, []dns.RR{rr})
-}
-
-// Retrieve is not supported over RFC 2136.
-func (c *Client) Retrieve(_ context.Context, _ string) ([]dnsapi.Record, error) {
-	return nil, errors.ErrUnsupported
-}
-
 // sendUpdate builds and sends a DNS UPDATE message.
 func (c *Client) sendUpdate(ctx context.Context, zone string, updates []dns.RR) error {
 	zone = dnsutil.Fqdn(zone)
@@ -194,22 +136,4 @@ func (c *Client) sendUpdate(ctx context.Context, zone string, updates []dns.RR) 
 	}
 
 	return nil
-}
-
-// parseRR builds a dns.RR from a dnsapi.Record using zone-file syntax.
-func parseRR(rec dnsapi.Record) (dns.RR, error) {
-	ttl := rec.TTL
-	if ttl == "" {
-		ttl = "0"
-	}
-	name := dnsutil.Fqdn(rec.Name)
-	line := fmt.Sprintf("%s %s IN %s %s", name, ttl, rec.Type, rec.Content)
-	rr, err := dns.New(line)
-	if err != nil {
-		return nil, fmt.Errorf("parse record %q: %w", line, err)
-	}
-	if rr == nil {
-		return nil, fmt.Errorf("parse record %q: no record returned", line)
-	}
-	return rr, nil
 }

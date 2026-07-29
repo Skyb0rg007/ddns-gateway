@@ -150,11 +150,7 @@ func (h *updateHandler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *d
 		return
 	}
 
-	if keyName != "" {
-		logLine = fmt.Sprintf("status=ok key=%q ops=%d", keyName, len(upd.Ops))
-	} else {
-		logLine = fmt.Sprintf("status=ok ops=%d", len(upd.Ops))
-	}
+	logLine = fmt.Sprintf("status=ok key=%q ops=%d", keyName, len(upd.Ops))
 
 	resp := new(dns.Msg)
 	resp.ID = r.ID
@@ -273,14 +269,10 @@ func opAction(k update.OpKind) config.Action {
 	switch k {
 	case update.OpAdd:
 		return config.ActionAdd
-	case update.OpDeleteRecord:
-		return config.ActionDelete
-	case update.OpDeleteRRSet:
-		return config.ActionDelete
-	case update.OpDeleteName:
+	case update.OpDeleteRecord, update.OpDeleteRRSet, update.OpDeleteName:
 		return config.ActionDelete
 	default:
-		return config.Action(k.String())
+		return ""
 	}
 }
 

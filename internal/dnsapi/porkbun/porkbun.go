@@ -396,12 +396,6 @@ type createRequest struct {
 	Notes     string `json:"notes,omitempty"`
 }
 
-type createResponse struct {
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
-	ID      string `json:"id"`
-}
-
 type deleteRequest struct {
 	APIKey    string `json:"apikey"`
 	SecretKey string `json:"secretapikey"`
@@ -411,12 +405,6 @@ type errorResponse struct {
 	Status  string `json:"status"`
 	Message string `json:"message,omitempty"`
 	Code    string `json:"code"`
-}
-
-type pingResponse struct {
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
-	YourIP  string `json:"yourIp"`
 }
 
 // ---- HTTP helpers ----
@@ -515,37 +503,10 @@ func subdomainOf(fqdn, domain string) (string, error) {
 	return "", fmt.Errorf("porkbun: record name %q is outside domain %q", fqdn, domain)
 }
 
-func toRecords(recs []recordJSON) []dnsapi.Record {
-	out := make([]dnsapi.Record, len(recs))
-	for i, r := range recs {
-		out[i] = dnsapi.Record{
-			Name:    r.Name,
-			Type:    r.Type,
-			Content: joinPriority(r.Type, r.Prio, r.Content),
-			TTL:     r.TTL,
-		}
-	}
-	return out
-}
-
 // fetchAll returns all raw DNS records for domain.
 func (c *Client) fetchAll(ctx context.Context, domain string) ([]recordJSON, error) {
 	endpoint := c.baseURL.JoinPath("dns", "retrieve", domain)
 	var resp retrieveResponse
-	if err := c.get(ctx, endpoint, &resp); err != nil {
-		return nil, err
-	}
-	return resp.Records, nil
-}
-
-// fetchByNameType returns raw records matching the given type and subdomain.
-// subdomain is the relative label (e.g. "host"), not an FQDN; use "" for apex.
-func (c *Client) fetchByNameType(ctx context.Context, domain, recordType, subdomain string) ([]recordJSON, error) {
-	endpoint := c.baseURL.JoinPath("dns", "retrieveByNameType", domain, recordType)
-	var resp retrieveResponse
-	if subdomain != "" {
-		endpoint = endpoint.JoinPath(subdomain)
-	}
 	if err := c.get(ctx, endpoint, &resp); err != nil {
 		return nil, err
 	}
@@ -557,105 +518,4 @@ func (c *Client) deleteByID(ctx context.Context, domain, id, idempotencyKey stri
 	endpoint := c.baseURL.JoinPath("dns", "delete", domain, id)
 	body := deleteRequest{APIKey: c.apiKey, SecretKey: c.secretKey}
 	return c.post(ctx, endpoint, body, nil, idempotencyKey)
-}
-
-// ---- dnsapi.Provider implementation ----
-
-// AddRecord creates a new DNS record. Implements RFC 2136 §3.4.2.2.
-func (c *Client) AddRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
-	rr, err := parseRecord(rec)
-	if err != nil {
-		return fmt.Errorf("porkbun: AddRecord: %w", err)
-	}
-	endpoint := c.baseURL.JoinPath("dns", "create", domain)
-	body, err := createBody(c.apiKey, c.secretKey, domain, rr)
-	if err != nil {
-		return err
-	}
-	return c.post(ctx, endpoint, body, nil, "")
-}
-
-// DeleteRecord removes the specific RR matched by Name, Type, and Content.
-// Implements RFC 2136 §3.4.2.5.
-func (c *Client) DeleteRecord(ctx context.Context, domain string, rec dnsapi.Record) error {
-	desired, err := parseRecord(rec)
-	if err != nil {
-		return fmt.Errorf("porkbun: DeleteRecord: %w", err)
-	}
-	subdomain, err := subdomainOf(rec.Name, domain)
-	if err != nil {
-		return err
-	}
-	records, err := c.fetchByNameType(ctx, domain, rec.Type, subdomain)
-	if err != nil {
-		return fmt.Errorf("porkbun: DeleteRecord: retrieve: %w", err)
-	}
-	for _, r := range records {
-		equal, err := equivalentRecord(r, desired)
-		if err != nil {
-			return fmt.Errorf("porkbun: DeleteRecord: parse existing record: %w", err)
-		}
-		if equal {
-			if err := c.deleteByID(ctx, domain, r.ID, ""); err != nil {
-				return fmt.Errorf("porkbun: DeleteRecord: %w", err)
-			}
-		}
-	}
-	return nil
-}
-
-// DeleteRRSet removes all records of the given type at name.
-// Implements RFC 2136 §3.4.2.4.
-func (c *Client) DeleteRRSet(ctx context.Context, domain, name, recordType string) error {
-	subdomain, err := subdomainOf(name, domain)
-	if err != nil {
-		return err
-	}
-	records, err := c.fetchByNameType(ctx, domain, recordType, subdomain)
-	if err != nil {
-		return fmt.Errorf("porkbun: DeleteRRSet: retrieve: %w", err)
-	}
-	for _, r := range records {
-		if err := c.deleteByID(ctx, domain, r.ID, ""); err != nil {
-			return fmt.Errorf("porkbun: DeleteRRSet: %w", err)
-		}
-	}
-	return nil
-}
-
-// DeleteName removes all records at name. Implements RFC 2136 §3.4.2.3.
-func (c *Client) DeleteName(ctx context.Context, domain, name string) error {
-	// Porkbun's retrieve endpoint reports the fully-qualified record name, so
-	// match against that (normalized) rather than the bare subdomain label.
-	target := strings.ToLower(strings.TrimSuffix(name, "."))
-	records, err := c.fetchAll(ctx, domain)
-	if err != nil {
-		return fmt.Errorf("porkbun: DeleteName: retrieve: %w", err)
-	}
-	for _, r := range records {
-		if strings.EqualFold(strings.TrimSuffix(r.Name, "."), target) {
-			if err := c.deleteByID(ctx, domain, r.ID, ""); err != nil {
-				return fmt.Errorf("porkbun: DeleteName: %w", err)
-			}
-		}
-	}
-	return nil
-}
-
-func parseRecord(rec dnsapi.Record) (dns.RR, error) {
-	line := fmt.Sprintf("%s %s IN %s %s", dnsutil.Fqdn(rec.Name), defaultTTL(rec.TTL), rec.Type, rec.Content)
-	rr, err := dns.New(line)
-	if err != nil {
-		return nil, fmt.Errorf("parse record %q: %w", line, err)
-	}
-	return rr, nil
-}
-
-// Retrieve returns all DNS records for domain.
-func (c *Client) Retrieve(ctx context.Context, domain string) ([]dnsapi.Record, error) {
-	records, err := c.fetchAll(ctx, domain)
-	if err != nil {
-		return nil, err
-	}
-	return toRecords(records), nil
 }

@@ -78,43 +78,11 @@ type Op struct {
 	RR   dns.RR // the resource record; for OpDeleteName only the name matters
 }
 
-func (o Op) String() string {
-	name := o.RR.Header().Name
-	switch o.Kind {
-	case OpAdd:
-		return fmt.Sprintf("  Add       %s", o.RR)
-	case OpDeleteRecord:
-		return fmt.Sprintf("  DeleteRecord  %s", o.RR)
-	case OpDeleteRRSet:
-		return fmt.Sprintf("  DeleteRRSet  %s %s", name, dns.TypeToString[dns.RRToType(o.RR)])
-	case OpDeleteName:
-		return fmt.Sprintf("  DeleteName   %s", name)
-	default:
-		return fmt.Sprintf("  %s %s", o.Kind, o.RR)
-	}
-}
-
 // Update is the parsed representation of an RFC 2136 UPDATE message.
 type Update struct {
 	Zone    string   // zone name (from Question[0])
 	Prereqs []dns.RR // prerequisite RRs (from Answer section), uninterpreted
 	Ops     []Op     // classified update operations (from Authority section)
-}
-
-func (u *Update) String() string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "UPDATE zone=%s\n", u.Zone)
-	if len(u.Prereqs) > 0 {
-		fmt.Fprintf(&b, "Prerequisites (%d):\n", len(u.Prereqs))
-		for _, rr := range u.Prereqs {
-			fmt.Fprintf(&b, "  %s\n", rr)
-		}
-	}
-	fmt.Fprintf(&b, "Operations (%d):\n", len(u.Ops))
-	for _, op := range u.Ops {
-		fmt.Fprintf(&b, "%s\n", op)
-	}
-	return b.String()
 }
 
 // Parse classifies the Update section of an RFC 2136 UPDATE message.

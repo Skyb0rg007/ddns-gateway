@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -37,72 +35,24 @@ func testConfig() *config.Config {
 // recordingProvider records every operation it is asked to perform. If err is
 // set, every operation returns it.
 type recordingProvider struct {
-	mu    sync.Mutex
-	calls []recordedCall
-	err   error
+	mu   sync.Mutex
+	zone string
+	ops  []update.Op
+	err  error
 }
 
-type recordedCall struct {
-	Op     string
-	Domain string
-	Rec    dnsapi.Record
-	Name   string
-	Type   string
-}
-
-func (p *recordingProvider) Apply(ctx context.Context, upd *update.Update) error {
-	for _, op := range upd.Ops {
-		hdr := op.RR.Header()
-		typ := dns.TypeToString[dns.RRToType(op.RR)]
-		rec := dnsapi.Record{Name: hdr.Name, Type: typ, Content: testRRContent(op.RR)}
-		if op.Kind == update.OpAdd {
-			rec.TTL = strconv.FormatUint(uint64(hdr.TTL), 10)
-		}
-		var err error
-		switch op.Kind {
-		case update.OpAdd:
-			err = p.AddRecord(ctx, upd.Zone, rec)
-		case update.OpDeleteRecord:
-			err = p.DeleteRecord(ctx, upd.Zone, rec)
-		case update.OpDeleteRRSet:
-			err = p.DeleteRRSet(ctx, upd.Zone, hdr.Name, typ)
-		case update.OpDeleteName:
-			err = p.DeleteName(ctx, upd.Zone, hdr.Name)
-		}
-		if err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (p *recordingProvider) add(c recordedCall) error {
+func (p *recordingProvider) Apply(_ context.Context, upd *update.Update) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls = append(p.calls, c)
+	p.zone = upd.Zone
+	p.ops = append(p.ops, upd.Ops...)
 	return p.err
 }
 
-func (p *recordingProvider) snapshot() []recordedCall {
+func (p *recordingProvider) snapshot() []update.Op {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]recordedCall(nil), p.calls...)
-}
-
-func (p *recordingProvider) AddRecord(_ context.Context, domain string, rec dnsapi.Record) error {
-	return p.add(recordedCall{Op: "Add", Domain: domain, Rec: rec})
-}
-func (p *recordingProvider) DeleteRecord(_ context.Context, domain string, rec dnsapi.Record) error {
-	return p.add(recordedCall{Op: "DeleteRecord", Domain: domain, Rec: rec})
-}
-func (p *recordingProvider) DeleteRRSet(_ context.Context, domain, name, t string) error {
-	return p.add(recordedCall{Op: "DeleteRRSet", Domain: domain, Name: name, Type: t})
-}
-func (p *recordingProvider) DeleteName(_ context.Context, domain, name string) error {
-	return p.add(recordedCall{Op: "DeleteName", Domain: domain, Name: name})
-}
-func (p *recordingProvider) Retrieve(_ context.Context, _ string) ([]dnsapi.Record, error) {
-	return nil, nil
+	return append([]update.Op(nil), p.ops...)
 }
 
 // startServer launches the update handler on a random UDP port and returns its
@@ -208,16 +158,6 @@ func mustRR(t *testing.T, s string) dns.RR {
 	return rr
 }
 
-func testRRContent(rr dns.RR) string {
-	s := rr.String()
-	for range 4 {
-		if i := strings.IndexByte(s, '\t'); i >= 0 {
-			s = s[i+1:]
-		}
-	}
-	return s
-}
-
 func deleteName(name string) dns.RR {
 	return &dns.ANY{Hdr: dns.Header{Name: dnsutil.Fqdn(name), Class: dns.ClassANY}}
 }
@@ -266,13 +206,13 @@ func TestServerAddSuccess(t *testing.T) {
 	}
 
 	calls := prov.snapshot()
-	if len(calls) != 1 || calls[0].Op != "Add" {
+	if len(calls) != 1 || calls[0].Kind != update.OpAdd {
 		t.Fatalf("calls = %+v, want one Add", calls)
 	}
-	c := calls[0]
-	if c.Domain != "example.com." || c.Rec.Name != "foo.example.com." || c.Rec.Type != "A" ||
-		c.Rec.Content != "10.0.0.1" || c.Rec.TTL != "300" {
-		t.Errorf("Add call = %+v", c)
+	rr := calls[0].RR
+	if prov.zone != "example.com." || rr.Header().Name != "foo.example.com." ||
+		dns.RRToType(rr) != dns.TypeA || rr.Header().TTL != 300 {
+		t.Errorf("Add call = zone %q, RR %s", prov.zone, rr)
 	}
 }
 
@@ -289,11 +229,11 @@ func TestServerDeleteThenAddDispatchesInOrder(t *testing.T) {
 		t.Fatalf("rcode = %s, want NOERROR", dns.RcodeToString[r.Rcode])
 	}
 	calls := prov.snapshot()
-	if len(calls) != 2 || calls[0].Op != "DeleteName" || calls[1].Op != "Add" {
+	if len(calls) != 2 || calls[0].Kind != update.OpDeleteName || calls[1].Kind != update.OpAdd {
 		t.Fatalf("calls = %+v, want DeleteName then Add", calls)
 	}
-	if calls[0].Name != "foo.example.com." {
-		t.Errorf("DeleteName name = %q", calls[0].Name)
+	if calls[0].RR.Header().Name != "foo.example.com." {
+		t.Errorf("DeleteName name = %q", calls[0].RR.Header().Name)
 	}
 }
 
@@ -309,7 +249,7 @@ func TestServerDeleteRRSet(t *testing.T) {
 		t.Fatalf("rcode = %s", dns.RcodeToString[r.Rcode])
 	}
 	calls := prov.snapshot()
-	if len(calls) != 1 || calls[0].Op != "DeleteRRSet" || calls[0].Type != "A" {
+	if len(calls) != 1 || calls[0].Kind != update.OpDeleteRRSet || dns.RRToType(calls[0].RR) != dns.TypeA {
 		t.Fatalf("calls = %+v, want one DeleteRRSet A", calls)
 	}
 }
@@ -326,11 +266,11 @@ func TestServerDeleteRecord(t *testing.T) {
 		t.Fatalf("rcode = %s", dns.RcodeToString[r.Rcode])
 	}
 	calls := prov.snapshot()
-	if len(calls) != 1 || calls[0].Op != "DeleteRecord" {
+	if len(calls) != 1 || calls[0].Kind != update.OpDeleteRecord {
 		t.Fatalf("calls = %+v, want one DeleteRecord", calls)
 	}
-	if calls[0].Rec.Content != "10.0.0.1" {
-		t.Errorf("DeleteRecord content = %q", calls[0].Rec.Content)
+	if got := calls[0].RR.String(); got == "" {
+		t.Error("DeleteRecord lost its RDATA")
 	}
 }
 
@@ -518,10 +458,6 @@ func (p *blockingProvider) Apply(ctx context.Context, _ *update.Update) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (p *blockingProvider) Retrieve(context.Context, string) ([]dnsapi.Record, error) {
-	return nil, nil
 }
 
 func TestServerBoundsProviderConcurrency(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 const exampleConfig = `{
     "zones": ["example.com."],
-    "tsigs": { "key1": "YXNkZmFzZGYK" },
+    "tsigs": { "key1": {"secret":"YXNkZmFzZGYK"} },
     "rules": [
         {"key":"key1","name":"foo.example.com","type":["A","AAAA"],"action":["add"]},
         {"key":"key1","name":"foo.example.com","type":["ANY"],"action":["delete"]}
@@ -166,7 +166,7 @@ func TestLoadSystemdCredentialWithoutTSIGMap(t *testing.T) {
 func TestLoadRejectsCanonicalCollisions(t *testing.T) {
 	body := `{
 		"zones":["example.com.","EXAMPLE.COM"],
-		"tsigs":{"key":"` + base64.StdEncoding.EncodeToString([]byte("secret")) + `"},
+		"tsigs":{"key":{"secret":"` + base64.StdEncoding.EncodeToString([]byte("secret")) + `"}},
 		"rules":[{"key":"key","name":"host.example.com.","type":["A"],"action":["add"]}]
 	}`
 	if _, err := Load(writeConfig(t, body)); err == nil {
