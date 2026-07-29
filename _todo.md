@@ -94,4 +94,4 @@ Items are checked only after implementation and relevant verification pass.
 - [x] Make server and provider tests assert typed batches directly.
 - [x] Remove presentation helpers that are not part of runtime behavior.
 - [x] Update repository documentation to describe the smaller project.
-- [ ] Verify formatting, tests, race detection, vet, and Nix builds.
+- [x] Verify formatting, tests, race detection, vet, and Nix builds.
