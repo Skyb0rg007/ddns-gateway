@@ -145,10 +145,10 @@ func TestApplyForwardsBatchInOneTransaction(t *testing.T) {
 	add := mustRR(t, "host.example.com. 300 IN A 192.0.2.2")
 	deleteRecord := mustRR(t, "host.example.com. 0 IN A 192.0.2.1")
 	deleteRecord.Header().Class = dns.ClassNONE
-	deleteSet := mustRR(t, "host.example.com. 0 IN A 192.0.2.1")
-	deleteSet.Header().Class = dns.ClassANY
-	deleteName := mustRR(t, "host.example.com. 0 IN ANY")
-	deleteName.Header().Class = dns.ClassANY
+	// A valid RRset deletion decodes as an empty typed record. It cannot be
+	// packed directly, so the provider must canonicalize it.
+	deleteSet := &dns.A{Hdr: dns.Header{Name: "host.example.com.", Class: dns.ClassANY}}
+	deleteName := &dns.ANY{Hdr: dns.Header{Name: "host.example.com.", Class: dns.ClassANY}}
 	err = c.Apply(context.Background(), &update.Update{
 		Zone: "example.com.",
 		Ops: []update.Op{

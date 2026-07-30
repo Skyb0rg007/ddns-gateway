@@ -142,6 +142,12 @@ Prerequisite records are not yet implemented. Requests containing them are
 rejected with `NOTIMPL`; they are never silently ignored. SIG(0) and UPDATE
 leases are also not implemented.
 
+RFC 2136 requires `CLASS=ANY` deletion records to have empty RDATA. The DNS
+library does not retain the original RDLENGTH, so the gateway deliberately
+accepts and ignores RDATA on these records instead of reparsing the wire
+message solely to reject malformed requests. CLASS and TYPE still determine
+the deletion operation, and forwarded deletions are normalized to empty RDATA.
+
 HTTP-backed providers cannot guarantee RFC 2136 atomicity across multiple
 upstream API calls. Use the RFC 2136 provider when strict transaction semantics
 are required.

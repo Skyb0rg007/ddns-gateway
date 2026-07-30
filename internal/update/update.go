@@ -2,7 +2,6 @@
 package update
 
 import (
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"strings"
@@ -107,11 +106,6 @@ func Parse(r *dns.Msg) (*Update, error) {
 		return nil, validationError(dns.RcodeRefused, "too many update operations: %d (maximum %d)", len(r.Ns), MaxOperations)
 	}
 
-	rdlengths, err := updateRDLENGTHs(r)
-	if err != nil {
-		return nil, validationError(dns.RcodeFormatError, "inspect update wire data: %v", err)
-	}
-
 	u := &Update{
 		Zone:    zone,
 		Prereqs: r.Answer,
@@ -126,7 +120,7 @@ func Parse(r *dns.Msg) (*Update, error) {
 		return nil, validationError(dns.RcodeNotImplemented, "prerequisites are not supported")
 	}
 
-	for i, rr := range r.Ns {
+	for _, rr := range r.Ns {
 		hdr := rr.Header()
 		rrType := dns.RRToType(rr)
 		if !validName(hdr.Name) {
@@ -149,7 +143,7 @@ func Parse(r *dns.Msg) (*Update, error) {
 		default:
 			return nil, fmt.Errorf("unrecognized update RR class %d", hdr.Class)
 		}
-		if err := validateOperation(kind, rrType, hdr.TTL, rdlengthAt(rdlengths, i)); err != nil {
+		if err := validateOperation(kind, rrType, hdr.TTL); err != nil {
 			return nil, err
 		}
 
@@ -159,7 +153,7 @@ func Parse(r *dns.Msg) (*Update, error) {
 	return u, nil
 }
 
-func validateOperation(kind OpKind, rrType uint16, ttl uint32, rdlength *uint16) error {
+func validateOperation(kind OpKind, rrType uint16, ttl uint32) error {
 	if rrType >= dns.TypeIXFR && kind != OpDeleteName {
 		return validationError(dns.RcodeFormatError, "metatype %s is not valid in an update operation", dns.TypeToString[rrType])
 	}
@@ -172,15 +166,9 @@ func validateOperation(kind OpKind, rrType uint16, ttl uint32, rdlength *uint16)
 		if ttl != 0 {
 			return validationError(dns.RcodeFormatError, "delete-record TTL must be zero")
 		}
-		if rdlength != nil && *rdlength == 0 {
-			return validationError(dns.RcodeFormatError, "delete-record must contain RDATA")
-		}
 	case OpDeleteRRSet, OpDeleteName:
 		if ttl != 0 {
 			return validationError(dns.RcodeFormatError, "delete TTL must be zero")
-		}
-		if rdlength != nil && *rdlength != 0 {
-			return validationError(dns.RcodeFormatError, "RRset/name deletion must not contain RDATA")
 		}
 	}
 	return nil
@@ -195,96 +183,4 @@ func inZone(name, zone string) bool {
 	name = dnsutil.Canonical(name)
 	zone = dnsutil.Canonical(zone)
 	return name == zone || strings.HasSuffix(name, "."+zone)
-}
-
-func rdlengthAt(lengths []uint16, i int) *uint16 {
-	if i >= len(lengths) {
-		return nil
-	}
-	return &lengths[i]
-}
-
-// updateRDLENGTHs reads the Authority-section RDLENGTH values from the
-// original wire message. The decoded RR structs do not retain this field,
-// which is needed to distinguish an empty delete-RRset from zero-valued RDATA.
-func updateRDLENGTHs(r *dns.Msg) ([]uint16, error) {
-	if len(r.Data) == 0 {
-		return nil, nil
-	}
-	data := r.Data
-	if len(data) < 12 {
-		return nil, errors.New("short DNS header")
-	}
-	qd := int(binary.BigEndian.Uint16(data[4:6]))
-	an := int(binary.BigEndian.Uint16(data[6:8]))
-	ns := int(binary.BigEndian.Uint16(data[8:10]))
-	off := 12
-	var err error
-	for range qd {
-		off, err = skipWireName(data, off)
-		if err != nil {
-			return nil, err
-		}
-		if off+4 > len(data) {
-			return nil, errors.New("short question")
-		}
-		off += 4
-	}
-	for range an {
-		off, _, err = skipWireRR(data, off)
-		if err != nil {
-			return nil, err
-		}
-	}
-	lengths := make([]uint16, 0, ns)
-	for range ns {
-		var rdlength uint16
-		off, rdlength, err = skipWireRR(data, off)
-		if err != nil {
-			return nil, err
-		}
-		lengths = append(lengths, rdlength)
-	}
-	return lengths, nil
-}
-
-func skipWireRR(data []byte, off int) (int, uint16, error) {
-	off, err := skipWireName(data, off)
-	if err != nil {
-		return 0, 0, err
-	}
-	if off+10 > len(data) {
-		return 0, 0, errors.New("short resource-record header")
-	}
-	rdlength := binary.BigEndian.Uint16(data[off+8 : off+10])
-	off += 10
-	if off+int(rdlength) > len(data) {
-		return 0, 0, errors.New("short resource-record data")
-	}
-	return off + int(rdlength), rdlength, nil
-}
-
-func skipWireName(data []byte, off int) (int, error) {
-	for {
-		if off >= len(data) {
-			return 0, errors.New("short domain name")
-		}
-		n := int(data[off])
-		off++
-		switch {
-		case n == 0:
-			return off, nil
-		case n&0xc0 == 0xc0:
-			if off >= len(data) {
-				return 0, errors.New("short compressed name")
-			}
-			return off + 1, nil
-		case n&0xc0 != 0:
-			return 0, errors.New("invalid label length")
-		case n > 63 || off+n > len(data):
-			return 0, errors.New("invalid domain label")
-		default:
-			off += n
-		}
-	}
 }

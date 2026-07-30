@@ -82,27 +82,26 @@ func TestParseRejectsOutOfZone(t *testing.T) {
 	}
 }
 
-func TestParseRejectsMalformedDeleteForms(t *testing.T) {
-	cases := map[string]dns.RR{
-		"delete record without rdata": emptyRR("host.example.com.", dns.ClassNONE, dns.TypeA),
-		"delete rrset with rdata": func() dns.RR {
-			rr := testRR(t, "host.example.com. 0 IN A 192.0.2.1")
-			rr.Header().Class = dns.ClassANY
-			return rr
-		}(),
-		"delete with ttl": func() dns.RR {
-			rr := emptyRR("host.example.com.", dns.ClassANY, dns.TypeA)
-			rr.Header().TTL = 30
-			return rr
-		}(),
+func TestParseIgnoresDeleteRDATA(t *testing.T) {
+	deleteRecord := emptyRR("host.example.com.", dns.ClassNONE, dns.TypeA)
+	deleteSet := testRR(t, "host.example.com. 0 IN A 192.0.2.1")
+	deleteSet.Header().Class = dns.ClassANY
+
+	got, err := Parse(testMessage(t, deleteRecord, deleteSet))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
 	}
-	for name, rr := range cases {
-		t.Run(name, func(t *testing.T) {
-			_, err := Parse(testMessage(t, rr))
-			if err == nil || Rcode(err) != dns.RcodeFormatError {
-				t.Fatalf("Parse error = %v; want FORMERR", err)
-			}
-		})
+	if got.Ops[0].Kind != OpDeleteRecord || got.Ops[1].Kind != OpDeleteRRSet {
+		t.Fatalf("operation kinds = %v, %v", got.Ops[0].Kind, got.Ops[1].Kind)
+	}
+}
+
+func TestParseRejectsDeleteWithTTL(t *testing.T) {
+	rr := emptyRR("host.example.com.", dns.ClassANY, dns.TypeA)
+	rr.Header().TTL = 30
+	_, err := Parse(testMessage(t, rr))
+	if err == nil || Rcode(err) != dns.RcodeFormatError {
+		t.Fatalf("Parse error = %v; want FORMERR", err)
 	}
 }
 

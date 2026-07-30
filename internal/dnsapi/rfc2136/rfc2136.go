@@ -21,6 +21,7 @@ import (
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+	"codeberg.org/miekg/dns/rdata"
 
 	"github.com/Skyb0rg007/ddns-gateway/internal/update"
 )
@@ -94,9 +95,26 @@ func NewFromEnv() (*Client, error) {
 func (c *Client) Apply(ctx context.Context, upd *update.Update) error {
 	records := make([]dns.RR, len(upd.Ops))
 	for i, op := range upd.Ops {
-		records[i] = op.RR
+		records[i] = wireRR(op)
 	}
 	return c.sendUpdate(ctx, upd.Zone, records)
+}
+
+func wireRR(op update.Op) dns.RR {
+	if op.Kind != update.OpDeleteRRSet && op.Kind != update.OpDeleteName {
+		return op.RR
+	}
+	rrType := dns.RRToType(op.RR)
+	if op.Kind == update.OpDeleteName {
+		rrType = dns.TypeANY
+	}
+	return &dns.RFC3597{
+		Hdr: dns.Header{
+			Name:  op.RR.Header().Name,
+			Class: dns.ClassANY,
+		},
+		RFC3597: rdata.RFC3597{RRType: rrType},
+	}
 }
 
 // sendUpdate builds and sends a DNS UPDATE message.
