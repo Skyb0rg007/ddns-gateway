@@ -29,4 +29,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: cachix/install-nix-action@630ae543ea3a38a9a4166f03376c02c50f408342 # v31
+        with:
+          extra_nix_config: |
+            extra-experimental-features = auto-allocate-uids
+            auto-allocate-uids = true
       - run: nix flake check --print-build-logs
