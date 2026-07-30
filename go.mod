@@ -4,7 +4,7 @@ go 1.26.1
 
 require (
 	codeberg.org/miekg/dns v0.6.79
-	golang.org/x/sys v0.45.0
+	golang.org/x/sys v0.47.0
 )
 
 require (
