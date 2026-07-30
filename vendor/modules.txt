@@ -1,0 +1,30 @@
+# codeberg.org/miekg/dns v0.6.79
+## explicit; go 1.25.0
+codeberg.org/miekg/dns
+codeberg.org/miekg/dns/deleg
+codeberg.org/miekg/dns/dnsutil
+codeberg.org/miekg/dns/internal/ddd
+codeberg.org/miekg/dns/internal/dnslex
+codeberg.org/miekg/dns/internal/dnsstring
+codeberg.org/miekg/dns/internal/jump
+codeberg.org/miekg/dns/internal/pack
+codeberg.org/miekg/dns/internal/reverse
+codeberg.org/miekg/dns/internal/unpack
+codeberg.org/miekg/dns/pkg/pool
+codeberg.org/miekg/dns/rdata
+codeberg.org/miekg/dns/svcb
+# golang.org/x/crypto v0.52.0
+## explicit; go 1.25.0
+golang.org/x/crypto/cryptobyte
+golang.org/x/crypto/cryptobyte/asn1
+# golang.org/x/net v0.55.0
+## explicit; go 1.25.0
+golang.org/x/net/bpf
+golang.org/x/net/internal/iana
+golang.org/x/net/internal/socket
+golang.org/x/net/ipv4
+golang.org/x/net/ipv6
+# golang.org/x/sys v0.45.0
+## explicit; go 1.25.0
+golang.org/x/sys/unix
+golang.org/x/sys/windows

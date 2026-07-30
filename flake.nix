@@ -21,7 +21,7 @@
             root = ./.;
             fileset = nixpkgs.lib.fileset.gitTracked ./.;
           };
-          vendorHash = "sha256-ptzwUZxI6xbimHcMfUR6KG+xRLkeXp0E3liWOH5CuAk=";
+          vendorHash = null;
           meta = {
             description = "TSIG-authenticated RFC 2136 gateway";
             homepage = "https://github.com/Skyb0rg007/ddns-gateway";
