@@ -10,14 +10,7 @@
         {
             "key": "key1",
             "name": "foo.example.com",
-            "type": ["A", "AAAA"],
-            "action": ["add"]
-        },
-        {
-            "key": "key1",
-            "name": "foo.example.com",
-            "type": ["ANY"],
-            "action": ["delete"]
+            "type": ["A", "AAAA"]
         }
     ]
 }

@@ -26,8 +26,7 @@ func testConfig() *config.Config {
 			"key1.": {Secret: testSecret, Algorithm: dns.HmacSHA256},
 		},
 		Rules: []config.Rule{
-			{Key: "key1", Name: "foo.example.com", Types: []string{"A", "AAAA"}, Actions: []string{"add"}},
-			{Key: "key1", Name: "foo.example.com", Types: []string{"ANY"}, Actions: []string{"delete"}},
+			{Key: "key1", Name: "foo.example.com", Types: []string{"A", "AAAA"}},
 		},
 	}
 }
@@ -221,7 +220,7 @@ func TestServerDeleteThenAddDispatchesInOrder(t *testing.T) {
 	addr := startServer(t, testConfig(), prov)
 
 	m := newUpdate("example.com.")
-	m.Ns = append(m.Ns, deleteName("foo.example.com"))
+	m.Ns = append(m.Ns, deleteRRSet(t, "foo.example.com", "A"))
 	m.Ns = append(m.Ns, mustRR(t, "foo.example.com. 300 IN A 10.0.0.1"))
 	r, _ := exchange(t, addr, m, "key1", testSecret)
 
@@ -229,11 +228,27 @@ func TestServerDeleteThenAddDispatchesInOrder(t *testing.T) {
 		t.Fatalf("rcode = %s, want NOERROR", dns.RcodeToString[r.Rcode])
 	}
 	calls := prov.snapshot()
-	if len(calls) != 2 || calls[0].Kind != update.OpDeleteName || calls[1].Kind != update.OpAdd {
-		t.Fatalf("calls = %+v, want DeleteName then Add", calls)
+	if len(calls) != 2 || calls[0].Kind != update.OpDeleteRRSet || calls[1].Kind != update.OpAdd {
+		t.Fatalf("calls = %+v, want DeleteRRSet then Add", calls)
 	}
 	if calls[0].RR.Header().Name != "foo.example.com." {
-		t.Errorf("DeleteName name = %q", calls[0].RR.Header().Name)
+		t.Errorf("DeleteRRSet name = %q", calls[0].RR.Header().Name)
+	}
+}
+
+func TestServerDeleteNameRequiresANY(t *testing.T) {
+	prov := &recordingProvider{}
+	addr := startServer(t, testConfig(), prov)
+
+	m := newUpdate("example.com.")
+	m.Ns = append(m.Ns, deleteName("foo.example.com"))
+	r, _ := exchange(t, addr, m, "key1", testSecret)
+
+	if r.Rcode != dns.RcodeRefused {
+		t.Fatalf("rcode = %s, want REFUSED", dns.RcodeToString[r.Rcode])
+	}
+	if calls := prov.snapshot(); len(calls) != 0 {
+		t.Fatalf("provider calls = %+v, want none", calls)
 	}
 }
 

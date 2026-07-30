@@ -15,8 +15,7 @@ let
         {
           "key": "binary-key",
           "name": "host.example.com.",
-          "type": ["A"],
-          "action": ["add"]
+          "type": ["A"]
         }
       ]
     }

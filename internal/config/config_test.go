@@ -14,8 +14,7 @@ const exampleConfig = `{
     "zones": ["example.com."],
     "tsigs": { "key1": {"secret":"YXNkZmFzZGYK"} },
     "rules": [
-        {"key":"key1","name":"foo.example.com","type":["A","AAAA"],"action":["add"]},
-        {"key":"key1","name":"foo.example.com","type":["ANY"],"action":["delete"]}
+        {"key":"key1","name":"foo.example.com","type":["A","AAAA"]}
     ]
 }`
 
@@ -57,24 +56,21 @@ func TestAuthorize(t *testing.T) {
 		key    string
 		rrName string
 		rrType uint16
-		action Action
 		want   bool
 	}{
-		{"add A authorized", "key1", "foo.example.com", dns.TypeA, ActionAdd, true},
-		{"add AAAA authorized", "key1", "foo.example.com", dns.TypeAAAA, ActionAdd, true},
-		{"add TXT not in type list", "key1", "foo.example.com", dns.TypeTXT, ActionAdd, false},
-		{"delete via ANY wildcard", "key1", "foo.example.com", dns.TypeANY, ActionDelete, true},
-		{"delete typed via ANY wildcard", "key1", "foo.example.com", dns.TypeA, ActionDelete, true},
-		{"delete not allowed by add rule", "key1", "foo.example.com", dns.TypeTXT, ActionDelete, true}, // matches ANY-delete rule
-		{"wrong name", "key1", "bar.example.com", dns.TypeA, ActionAdd, false},
-		{"unknown key", "key2", "foo.example.com", dns.TypeA, ActionAdd, false},
-		{"names normalized (trailing dot)", "key1.", "foo.example.com.", dns.TypeA, ActionAdd, true},
+		{"A authorized", "key1", "foo.example.com", dns.TypeA, true},
+		{"AAAA authorized", "key1", "foo.example.com", dns.TypeAAAA, true},
+		{"TXT not in type list", "key1", "foo.example.com", dns.TypeTXT, false},
+		{"ANY not in type list", "key1", "foo.example.com", dns.TypeANY, false},
+		{"wrong name", "key1", "bar.example.com", dns.TypeA, false},
+		{"unknown key", "key2", "foo.example.com", dns.TypeA, false},
+		{"names normalized (trailing dot)", "key1.", "foo.example.com.", dns.TypeA, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := cfg.Authorized(tc.key, tc.rrName, tc.rrType, tc.action); got != tc.want {
-				t.Errorf("Authorized(%q,%q,%s,%s) = %v, want %v",
-					tc.key, tc.rrName, dns.TypeToString[tc.rrType], tc.action, got, tc.want)
+			if got := cfg.Authorized(tc.key, tc.rrName, tc.rrType); got != tc.want {
+				t.Errorf("Authorized(%q,%q,%s) = %v, want %v",
+					tc.key, tc.rrName, dns.TypeToString[tc.rrType], got, tc.want)
 			}
 		})
 	}
@@ -82,22 +78,31 @@ func TestAuthorize(t *testing.T) {
 
 func TestAuthorizeNoRulesDeniesAll(t *testing.T) {
 	cfg := &Config{Zones: []string{"example.com."}}
-	if cfg.Authorized("anykey", "anything.example.com", dns.TypeA, ActionAdd) {
+	if cfg.Authorized("anykey", "anything.example.com", dns.TypeA) {
 		t.Error("with no rules, Authorized should return false")
+	}
+}
+
+func TestAuthorizeANYMatchesEveryType(t *testing.T) {
+	cfg := &Config{Rules: []Rule{{Key: "key", Name: "host.example.com", Types: []string{"ANY"}}}}
+	for _, rrType := range []uint16{dns.TypeA, dns.TypeTXT, dns.TypeMX, dns.TypeANY} {
+		if !cfg.Authorized("key", "host.example.com", rrType) {
+			t.Errorf("ANY did not authorize %s", dns.TypeToString[rrType])
+		}
 	}
 }
 
 func TestLoadValidationErrors(t *testing.T) {
 	cases := map[string]string{
 		"no zones": `{"zones":[],"tsigs":{},"rules":[]}`,
-		"unknown action": `{"zones":["example.com."],"tsigs":{},
+		"obsolete action field": `{"zones":["example.com."],"tsigs":{},
 			"rules":[{"key":"k","name":"foo.example.com","type":["A"],"action":["frobnicate"]}]}`,
 		"unknown type": `{"zones":["example.com."],"tsigs":{},
-			"rules":[{"key":"k","name":"foo.example.com","type":["NOTATYPE"],"action":["add"]}]}`,
+			"rules":[{"key":"k","name":"foo.example.com","type":["NOTATYPE"]}]}`,
 		"empty type list": `{"zones":["example.com."],"tsigs":{},
-			"rules":[{"key":"k","name":"foo.example.com","type":[],"action":["add"]}]}`,
+			"rules":[{"key":"k","name":"foo.example.com","type":[]}]}`,
 		"ANY with other types": `{"zones":["example.com."],"tsigs":{},
-			"rules":[{"key":"k","name":"foo.example.com","type":["ANY","A"],"action":["add"]}]}`,
+			"rules":[{"key":"k","name":"foo.example.com","type":["ANY","A"]}]}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -125,7 +130,7 @@ func TestLoadCanonicalizesNamesAndAlgorithm(t *testing.T) {
 	body := `{
 		"zones":["EXAMPLE.COM"],
 		"tsigs":{"KEY":{"secret":"` + base64.StdEncoding.EncodeToString([]byte("long-enough-secret")) + `","algorithm":"HMAC-SHA384"}},
-		"rules":[{"key":"Key","name":"HOST.Example.Com","type":["a"],"action":["add"]}]
+		"rules":[{"key":"Key","name":"HOST.Example.Com","type":["a"]}]
 	}`
 	cfg, err := Load(writeConfig(t, body))
 	if err != nil {
@@ -138,7 +143,7 @@ func TestLoadCanonicalizesNamesAndAlgorithm(t *testing.T) {
 	if !ok || key.Algorithm != dns.HmacSHA384 {
 		t.Errorf("key = %+v, present=%v", key, ok)
 	}
-	if !cfg.Authorized("KEY", "host.EXAMPLE.com.", dns.TypeA, ActionAdd) {
+	if !cfg.Authorized("KEY", "host.EXAMPLE.com.", dns.TypeA) {
 		t.Error("canonical authorization did not match")
 	}
 }
@@ -152,7 +157,7 @@ func TestLoadSystemdCredentialWithoutTSIGMap(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", dir)
 	body := `{
 		"zones":["example.com."],
-		"rules":[{"key":"key","name":"host.example.com.","type":["A"],"action":["add"]}]
+		"rules":[{"key":"key","name":"host.example.com.","type":["A"]}]
 	}`
 	cfg, err := Load(writeConfig(t, body))
 	if err != nil {
@@ -167,7 +172,7 @@ func TestLoadRejectsCanonicalCollisions(t *testing.T) {
 	body := `{
 		"zones":["example.com.","EXAMPLE.COM"],
 		"tsigs":{"key":{"secret":"` + base64.StdEncoding.EncodeToString([]byte("secret")) + `"}},
-		"rules":[{"key":"key","name":"host.example.com.","type":["A"],"action":["add"]}]
+		"rules":[{"key":"key","name":"host.example.com.","type":["A"]}]
 	}`
 	if _, err := Load(writeConfig(t, body)); err == nil {
 		t.Fatal("Load succeeded, want duplicate-zone error")

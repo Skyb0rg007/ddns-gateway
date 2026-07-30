@@ -48,7 +48,7 @@ Items are checked only after implementation and relevant verification pass.
 
 - [x] Initialize maps safely before merging systemd credentials.
 - [x] Reject unknown JSON fields and trailing JSON documents.
-- [x] Require nonempty zones, keys, names, type lists, action lists, and TSIG secrets.
+- [x] Require nonempty zones, keys, names, type lists, and TSIG secrets.
 - [x] Treat rules referencing missing TSIG keys as configuration errors.
 - [x] Canonicalize DNS names and TSIG key names case-insensitively.
 - [x] Detect duplicate/colliding zones and key names.

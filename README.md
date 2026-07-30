@@ -37,14 +37,7 @@ The response will be received once the upstream update is confirmed.
         {
             "key": "key1",
             "name": "foo.example.com",
-            "type": ["A", "AAAA"],
-            "action": ["add"]
-        },
-        {
-            "key": "key1",
-            "name": "foo.example.com",
-            "type": ["ANY"],
-            "action": ["delete"]
+            "type": ["A", "AAAA"]
         }
     ]
 }
@@ -59,13 +52,18 @@ Fields:
   systemd credentials named `ddns-gateway.tsig.<key>`; credentials take
   precedence.
 - **`rules`** — authorization rules. An UPDATE operation is permitted only if some
-  rule matches its key, name, record type, and action. At least one key and
-  rule are required; an empty policy is rejected.
-  - `type` — a list of record types, or `["ANY"]` to match all types.
-  - `action` — `add` and/or `delete`. A single `delete` covers all RFC 2136
-    delete forms (delete one record, delete an RRset, and delete all records at
-    a name); a full-name delete carries record type `ANY`, so authorizing it
-    requires a rule with `"type": ["ANY"]`.
+  rule matches its key, name, and record type. A matching rule permits both
+  additions and deletions. At least one key and rule are required; an empty
+  policy is rejected.
+  - `type` — a list of record types. Prefer explicit types such as
+    `["A", "AAAA"]`.
+
+`["ANY"]` authorizes every record type at the configured name. It is broader
+than “delete the types this key may add”: the key can add or delete A, AAAA,
+TXT, MX, CAA, and every other type. RFC 2136 also represents deletion of all
+records at a name with record type `ANY`, so a whole-name deletion requires
+this broad permission. Prefer explicit types and typed deletions unless the key
+is intentionally trusted to control the entire name.
 
 ## Running
 
@@ -99,7 +97,8 @@ Clients use the standard `nsupdate` tool. For example, against the config above:
 ```sh
 nsupdate -p 8053 -y hmac-sha256:key1:YXNkZmFzZGYK <<EOF
 zone example.com
-update delete foo.example.com
+update delete foo.example.com A
+update delete foo.example.com AAAA
 update add foo.example.com 300 A 10.0.0.1
 send
 EOF

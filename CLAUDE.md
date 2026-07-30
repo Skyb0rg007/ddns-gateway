@@ -70,9 +70,10 @@ The server (`cmd/ddns-gateway`) is the product. The request flow is:
    `logging` (no-op logger), `porkbun` (HTTP API), and `rfc2136` (forward to
    another RFC 2136 server).
 
-The authorization model in `internal/config` is intentionally coarse: actions
-are just `add` and `delete` (every delete form maps to `delete`). Prerequisites
-and SIG(0) are not implemented.
+The authorization model in `internal/config` is intentionally small: a rule
+matches a TSIG key, exact owner name, and record type, and permits both
+additions and deletions. `ANY` matches every type and is required for a
+whole-name deletion. Prerequisites and SIG(0) are not implemented.
 
 Superseded prototypes and non-essential extras (the portable systemd image, the
 PowerShell nsupdate port, the fail2ban configs, an earlier monolithic server

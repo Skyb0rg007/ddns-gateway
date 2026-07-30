@@ -15,14 +15,6 @@ import (
 	"codeberg.org/miekg/dns/dnsutil"
 )
 
-// Action is a DNS UPDATE operation kind as used in authorization rules.
-type Action string
-
-const (
-	ActionAdd    Action = "add"    // add an RR to an RRset
-	ActionDelete Action = "delete" // delete an RR (specific, all of a type, or all of a name)
-)
-
 // Config is the top-level configuration for the proxy server.
 type Config struct {
 	// Zones lists the DNS zones this proxy handles (e.g. ["example.com."]).
@@ -45,14 +37,12 @@ type Key struct {
 	Algorithm string
 }
 
-// Rule authorizes a TSIG key to perform specific actions on specific record
-// types at a specific name. Each rule entry corresponds to one allowed action.
-// "ANY" in the type list is a wildcard that authorizes all record types.
+// Rule authorizes a TSIG key to add or delete specific record types at a
+// specific name. "ANY" in the type list authorizes all record types.
 type Rule struct {
-	Key     string   `json:"key"`
-	Name    string   `json:"name"`
-	Types   []string `json:"type"`
-	Actions []string `json:"action"`
+	Key   string   `json:"key"`
+	Name  string   `json:"name"`
+	Types []string `json:"type"`
 }
 
 // Load reads and parses a JSON config file.
@@ -132,8 +122,8 @@ func (c *Config) loadCredentials() error {
 	return nil
 }
 
-// validate checks that required fields are present, all rule type and action
-// strings are known values, and emits warnings for suspicious rule patterns.
+// validate checks that required fields are present and all rule type strings
+// are known values.
 func (c *Config) validate() error {
 	if len(c.Zones) == 0 {
 		return fmt.Errorf("zones: at least one zone is required")
@@ -203,24 +193,16 @@ func (c *Config) validate() error {
 			return fmt.Errorf("%s: invalid DNS name %q", prefix, r.Name)
 		}
 
-		// Error: unknown type or action strings.
+		// Error: unknown type strings.
 		for _, t := range r.Types {
 			if _, ok := dns.StringToType[strings.ToUpper(t)]; !ok {
 				return fmt.Errorf("%s: unknown DNS type %q", prefix, t)
-			}
-		}
-		for _, a := range r.Actions {
-			if Action(a) != ActionAdd && Action(a) != ActionDelete {
-				return fmt.Errorf("%s: unknown action %q (want: add or delete)", prefix, a)
 			}
 		}
 
 		// Error: missing or empty type list — rule can never match.
 		if len(r.Types) == 0 {
 			return fmt.Errorf("%s: type is missing or empty", prefix)
-		}
-		if len(r.Actions) == 0 {
-			return fmt.Errorf("%s: action is missing or empty", prefix)
 		}
 
 		// Error: "ANY" alongside other types
@@ -274,10 +256,10 @@ func (c *Config) TSIGKeys() map[string]Key {
 	return keys
 }
 
-// Authorized reports whether keyName may perform action on records of rrType
-// at rrName. Both keyName and rrName are matched after normalizing to a
-// trailing dot. "ANY" in a type list is a wildcard authorizing all record types.
-func (c *Config) Authorized(keyName, rrName string, rrType uint16, action Action) bool {
+// Authorized reports whether keyName may add or delete records of rrType at
+// rrName. Both names are matched after normalizing to a trailing dot. "ANY" in
+// a type list is a wildcard authorizing all record types.
+func (c *Config) Authorized(keyName, rrName string, rrType uint16) bool {
 	if len(c.Rules) == 0 {
 		return false
 	}
@@ -287,16 +269,7 @@ func (c *Config) Authorized(keyName, rrName string, rrType uint16, action Action
 		if dnsutil.Canonical(rule.Key) != keyName || dnsutil.Canonical(rule.Name) != rrName {
 			continue
 		}
-		if ruleAllowsAction(rule, action) && ruleAllowsType(rule, rrType) {
-			return true
-		}
-	}
-	return false
-}
-
-func ruleAllowsAction(rule Rule, action Action) bool {
-	for _, a := range rule.Actions {
-		if Action(a) == action {
+		if ruleAllowsType(rule, rrType) {
 			return true
 		}
 	}
