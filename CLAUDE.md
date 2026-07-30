@@ -8,7 +8,8 @@ This implements an "Authoritative DNS Server Proxy" — it accepts DNS UPDATE re
 
 ## Development Environment
 
-Uses Nix + direnv (`shell.nix` / `.envrc`). Enter the environment with `direnv allow` or `nix-shell`.
+Uses Nix flakes + direnv (`flake.nix` / `.envrc`). Enter the environment with
+`direnv allow` or `nix develop`.
 
 ## Common Commands
 
@@ -18,6 +19,9 @@ go build ./...
 
 # Run tests
 go test ./...
+
+# Run packaging, unit, and NixOS container integration tests
+nix flake check
 
 # Run a single test
 go test ./path/to/package -run TestName

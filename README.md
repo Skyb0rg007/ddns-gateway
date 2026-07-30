@@ -73,6 +73,10 @@ Fields:
 ddns-gateway -config example.json -addr :8053 [-provider PROVIDER]
 ```
 
+Build with `nix build`, or enter the development environment with
+`nix develop`. `nix flake check` runs the Go package tests and a
+systemd-nspawn NixOS integration test against the packaged binary.
+
 The `-provider` flag selects the upstream backend that validated updates are
 proxied to:
 
