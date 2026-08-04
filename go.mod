@@ -3,7 +3,7 @@ module github.com/Skyb0rg007/ddns-gateway
 go 1.26.1
 
 require (
-	codeberg.org/miekg/dns v0.6.84
+	codeberg.org/miekg/dns v0.6.86
 	golang.org/x/sys v0.47.0
 )
 
